@@ -5,7 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.authorizeAdmin = exports.protect = void 0;
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
-const server_1 = require("../server");
+const prisma_1 = require("../lib/prisma");
 const catchAsync_1 = require("../utils/catchAsync");
 exports.protect = (0, catchAsync_1.catchAsync)(async (req, res, next) => {
     let token;
@@ -18,7 +18,7 @@ exports.protect = (0, catchAsync_1.catchAsync)(async (req, res, next) => {
     }
     try {
         const decoded = jsonwebtoken_1.default.verify(token, process.env.JWT_SECRET);
-        const admin = await server_1.prisma.admin.findUnique({
+        const admin = await prisma_1.prisma.admin.findUnique({
             where: { id: decoded.id },
             select: { id: true, name: true, email: true }
         });

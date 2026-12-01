@@ -1,7 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.getSalesHistory = exports.createSale = void 0;
-const server_1 = require("../server");
+exports.revertCashSale = exports.getSalesHistory = exports.createSale = void 0;
+const prisma_1 = require("../lib/prisma");
 const catchAsync_1 = require("../utils/catchAsync");
 /**
  * Historical Order Controller (Refactored for Udhar Transactions)
@@ -17,7 +17,7 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
     for (const item of items) {
         totalAmount += item.quantity * item.priceAtTime;
     }
-    const transaction = await server_1.prisma.$transaction(async (tx) => {
+    const transaction = await prisma_1.prisma.$transaction(async (tx) => {
         let sale;
         if (isUdhar) {
             if (!customerId)
@@ -27,11 +27,13 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
                     customerId,
                     totalAmount,
                     description: description || 'POS Udhar Sale',
+                    source: 'POS',
                     items: {
                         create: items.map((i) => ({
                             productId: i.productId,
                             quantity: i.quantity,
-                            priceAtTime: i.priceAtTime
+                            priceAtTime: i.priceAtTime,
+                            totalPrice: i.quantity * i.priceAtTime
                         }))
                     }
                 }
@@ -57,9 +59,14 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
                 }
             });
         }
-        // 3. Validate & Update Product Stocks + Log
+        // 3. Batch Validate & Update Product Stocks + Log
+        const productIds = items.map((i) => i.productId);
+        const existingProducts = await tx.product.findMany({
+            where: { id: { in: productIds } }
+        });
+        const productMap = new Map(existingProducts.map((p) => [p.id, p]));
         for (const item of items) {
-            const product = await tx.product.findUnique({ where: { id: item.productId } });
+            const product = productMap.get(item.productId);
             if (!product)
                 throw new Error(`Product not found: ${item.productId}`);
             // ✅ Negative stock guard
@@ -91,11 +98,11 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
             }
         }
         return sale;
-    });
+    }, { timeout: 20000, maxWait: 10000 });
     res.status(201).json(transaction);
 });
 exports.getSalesHistory = (0, catchAsync_1.catchAsync)(async (req, res) => {
-    const transactions = await server_1.prisma.udharTransaction.findMany({
+    const transactions = await prisma_1.prisma.udharTransaction.findMany({
         include: {
             customer: { select: { name: true, phone: true } },
             items: { include: { product: { select: { name: true } } } }
@@ -103,5 +110,39 @@ exports.getSalesHistory = (0, catchAsync_1.catchAsync)(async (req, res) => {
         orderBy: { createdAt: 'desc' }
     });
     res.json(transactions);
+});
+exports.revertCashSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    const { id } = req.params;
+    const order = await prisma_1.prisma.order.findUnique({
+        where: { id: id },
+        include: { items: true }
+    });
+    if (!order) {
+        res.status(404);
+        throw new Error('Order not found');
+    }
+    await prisma_1.prisma.$transaction(async (tx) => {
+        // 1. Restore Stock
+        for (const item of order.items) {
+            await tx.product.update({
+                where: { id: item.productId },
+                data: { stock: { increment: item.quantity } }
+            });
+            const product = await tx.product.findUnique({ where: { id: item.productId } });
+            await tx.stockLog.create({
+                data: {
+                    productId: item.productId,
+                    change: item.quantity,
+                    previous: (product?.stock || 0) - item.quantity,
+                    current: product?.stock || 0,
+                    reason: `REVERT_CASH_ORDER_${order.id}`
+                }
+            });
+        }
+        // 2. Delete Order Items and Order
+        await tx.orderItem.deleteMany({ where: { orderId: id } });
+        await tx.order.delete({ where: { id: id } });
+    });
+    res.json({ message: 'Cash sale reverted and stock restored' });
 });
 //# sourceMappingURL=orderController.js.map

@@ -8,6 +8,7 @@ router.use(authMiddleware_1.protect, authMiddleware_1.authorizeAdmin);
 router.get('/stats', adminController_1.getDashboardStats);
 router.get('/inventory-value', adminController_1.getInventoryValue);
 router.get('/notifications', adminController_1.getNotifications);
+router.post('/notifications/:id/read', adminController_1.markAsRead);
 router.get('/export-sales', adminController_1.exportSalesReport);
 router.get('/sales-report-data', adminController_1.getSalesReportData);
 exports.default = router;

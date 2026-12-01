@@ -7,4 +7,5 @@ export declare const updateStock: (req: Request, res: Response, next: import("ex
 export declare const deleteProduct: (req: Request, res: Response, next: import("express").NextFunction) => void;
 export declare const bulkImportProducts: (req: Request, res: Response, next: import("express").NextFunction) => void;
 export declare const switchCategory: (req: Request, res: Response, next: import("express").NextFunction) => void;
+export declare const bulkCSVUpload: (req: Request, res: Response, next: import("express").NextFunction) => void;
 //# sourceMappingURL=productController.d.ts.map

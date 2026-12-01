@@ -13,8 +13,32 @@ export const getCustomers = catchAsync(async (req: Request, res: Response) => {
     ];
   }
 
-  const customers = await prisma.customer.findMany({ where, orderBy: { name: 'asc' } });
-  res.json(customers);
+  const customers = await prisma.customer.findMany({
+    where,
+    orderBy: { name: 'asc' },
+    include: {
+      udharTransactions: {
+        where: { hasMissingPrice: true },
+        select: {
+          items: {
+            where: { isPriceMissing: true },
+            select: { id: true }
+          }
+        }
+      }
+    }
+  });
+
+  const enriched = customers.map((c: any) => {
+    const missingPriceCount = (c.udharTransactions || []).reduce(
+      (sum: number, tx: any) => sum + (tx.items?.length || 0),
+      0
+    );
+    const { udharTransactions: _omit, ...rest } = c;
+    return { ...rest, missingPriceCount };
+  });
+
+  res.json(enriched);
 });
 
 export const getCustomerById = catchAsync(async (req: Request, res: Response) => {
@@ -23,7 +47,7 @@ export const getCustomerById = catchAsync(async (req: Request, res: Response) =>
     include: {
       udharTransactions: {
         include: { items: { include: { product: true } } },
-        orderBy: { createdAt: 'desc' }
+        orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }]
       },
       paymentLogs: { orderBy: { createdAt: 'desc' } }   // ✅ full payment history
     }
@@ -44,14 +68,18 @@ export const createCustomer = catchAsync(async (req: Request, res: Response) => 
 });
 
 export const addUdharTransaction = catchAsync(async (req: Request, res: Response) => {
-  const { customerId, items, description, paidAmount = 0 } = req.body;
+  const { customerId, items, description, paidAmount = 0, transactionDate, takenBy } = req.body;
   
   let totalAmount = 0;
   for (const item of items) {
-    totalAmount += item.quantity * item.priceAtTime;
+    if (!item.isPriceMissing) {
+      totalAmount += item.quantity * item.priceAtTime;
+    }
   }
 
   const remainingAmount = totalAmount - paidAmount;
+  const parsedTxDate = transactionDate ? new Date(transactionDate) : new Date();
+  const hasMissingPrice = items.some((i: any) => Boolean(i.isPriceMissing));
 
   const transaction = await prisma.$transaction(async (tx: any) => {
     // 1. Create Transaction
@@ -60,11 +88,21 @@ export const addUdharTransaction = catchAsync(async (req: Request, res: Response
         customerId,
         totalAmount,
         description,
+        transactionDate: Number.isNaN(parsedTxDate.getTime()) ? new Date() : parsedTxDate,
+        takenBy: takenBy ? String(takenBy).trim() : null,
+        source: 'MANUAL',
+        hasMissingPrice,
+        stockDeducted: true,
         items: {
           create: items.map((i: any) => ({
-            productId: i.productId,
+            productId: i.productId || null,
+            itemName: i.itemName || null,
+            unit: i.unit || null,
+            takenBy: i.takenBy ? String(i.takenBy).trim() : null,
             quantity: i.quantity,
-            priceAtTime: i.priceAtTime
+            priceAtTime: i.isPriceMissing ? 0 : i.priceAtTime,
+            totalPrice: i.isPriceMissing ? null : i.quantity * i.priceAtTime,
+            isPriceMissing: Boolean(i.isPriceMissing)
           }))
         }
       }
@@ -87,25 +125,33 @@ export const addUdharTransaction = catchAsync(async (req: Request, res: Response
       });
     }
 
-    // 4. Validate Stock & Deduct
+    // 4. Batch Validate Stock & Deduct (only for items linked to catalog products)
+    const productIds = items.filter((i: any) => i.productId).map((i: any) => i.productId);
+    const existingProducts = productIds.length > 0
+      ? await tx.product.findMany({ where: { id: { in: productIds } } })
+      : [];
+    const productMap = new Map<string, any>(existingProducts.map((p: any) => [p.id, p]));
+
     for (const item of items) {
-      const product = await tx.product.findUnique({ where: { id: item.productId } });
+      if (!item.productId) continue;
+      const product = productMap.get(item.productId);
       if (!product) throw new Error(`Product not found: ${item.productId}`);
 
       if (product.stock < item.quantity) {
         throw new Error(`Insufficient stock for "${product.name}". Available: ${product.stock.toFixed(2)} ${product.unit}`);
       }
 
+      const newStock = product.stock - item.quantity;
+
       await tx.product.update({ where: { id: item.productId }, data: { stock: { decrement: item.quantity } } });
 
       // Check for low stock and notify
-      const updatedProduct = await tx.product.findUnique({ where: { id: item.productId } });
-      if (updatedProduct && updatedProduct.stock <= (updatedProduct.minStockLevel || 5)) {
+      if (newStock <= (product.minStockLevel || 5)) {
         // Check if a notification was already sent recently (to avoid spam)
         const recentNotify = await tx.adminNotification.findFirst({
           where: { 
             type: 'LOW_STOCK', 
-            message: { contains: updatedProduct.name },
+            message: { contains: product.name },
             createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } // 24 hours
           }
         });
@@ -114,7 +160,7 @@ export const addUdharTransaction = catchAsync(async (req: Request, res: Response
           await tx.adminNotification.create({
             data: {
               title: 'Low Stock Alert ⚠️',
-              message: `${updatedProduct.name} is running low (${updatedProduct.stock.toFixed(2)} ${updatedProduct.unit} left)`,
+              message: `${product.name} is running low (${newStock.toFixed(2)} ${product.unit} left)`,
               type: 'LOW_STOCK'
             }
           });
@@ -126,14 +172,14 @@ export const addUdharTransaction = catchAsync(async (req: Request, res: Response
           productId: item.productId,
           change: -item.quantity,
           previous: product.stock,
-          current: product.stock - item.quantity,
+          current: newStock,
           reason: `UDHAR_SALE_${t.id}`
         }
       });
     }
 
     return t;
-  });
+  }, { timeout: 20000, maxWait: 10000 });
 
   res.status(201).json(transaction);
 });
@@ -164,6 +210,10 @@ export const paySpecificTransaction = catchAsync(async (req: Request, res: Respo
 
   if (!transaction) { res.status(404); throw new Error('Transaction not found'); }
   if (transaction.isPaid) { res.status(400); throw new Error('Transaction is already marked as paid'); }
+  if (transaction.hasMissingPrice) {
+    res.status(400);
+    throw new Error('Please fill in all missing item prices on this entry before marking it as paid');
+  }
 
   await prisma.$transaction(async (tx: any) => {
     // 1. Mark transaction as paid
@@ -179,7 +229,7 @@ export const paySpecificTransaction = catchAsync(async (req: Request, res: Respo
     });
 
     // 3. Log payment
-    const itemSummary = transaction.items.map((i: any) => i.product.name).join(', ');
+    const itemSummary = transaction.items.map((i: any) => i.product?.name || i.itemName || 'Item').join(', ');
     await tx.paymentLog.create({
       data: { 
         customerId: transaction.customerId, 
@@ -203,24 +253,31 @@ export const revertTransaction = catchAsync(async (req: Request, res: Response) 
   if (!transaction) { res.status(404); throw new Error('Transaction not found'); }
 
   await prisma.$transaction(async (tx: any) => {
-    // 1. Restore Stock
-    for (const item of transaction.items) {
-      await tx.product.update({ where: { id: item.productId }, data: { stock: { increment: item.quantity } } });
+    // 1. Restore Stock (only if stock was actually deducted and item is linked to a product)
+    if (transaction.stockDeducted) {
+      for (const item of transaction.items) {
+        if (!item.productId) continue;
+        const existingProd = await tx.product.findUnique({ where: { id: item.productId } });
+        if (!existingProd) continue;
 
-      const product = await tx.product.findUnique({ where: { id: item.productId } });
-      await tx.stockLog.create({
-        data: {
-          productId: item.productId,
-          change: item.quantity,
-          previous: (product?.stock || 0) - item.quantity,
-          current: product?.stock || 0,
-          reason: `REVERT_${transaction.id}`
-        }
-      });
+        await tx.product.update({ where: { id: item.productId }, data: { stock: { increment: item.quantity } } });
+
+        await tx.stockLog.create({
+          data: {
+            productId: item.productId,
+            change: item.quantity,
+            previous: existingProd.stock,
+            current: existingProd.stock + item.quantity,
+            reason: `REVERT_${transaction.id}`
+          }
+        });
+      }
     }
 
-    // 2. Revert Customer Balance
-    await tx.customer.update({ where: { id: transaction.customerId }, data: { currentBalance: { decrement: transaction.totalAmount } } });
+    // 2. Revert Customer Balance (only if not already marked paid)
+    if (!transaction.isPaid && transaction.totalAmount > 0) {
+      await tx.customer.update({ where: { id: transaction.customerId }, data: { currentBalance: { decrement: transaction.totalAmount } } });
+    }
 
     // 3. Delete Transaction
     await tx.udharItem.deleteMany({ where: { udharTransactionId: transactionId as string } });
@@ -228,6 +285,121 @@ export const revertTransaction = catchAsync(async (req: Request, res: Response) 
   });
 
   res.json({ message: 'Transaction reverted and stock restored' });
+});
+
+export const updateUdharItemPrice = catchAsync(async (req: Request, res: Response) => {
+  const { itemId } = req.params;
+  const { totalPrice, quantity, itemName, takenBy } = req.body;
+
+  const parsedPrice = Number(totalPrice);
+  if (Number.isNaN(parsedPrice) || parsedPrice <= 0) {
+    res.status(400);
+    throw new Error('Please enter a valid price greater than 0');
+  }
+
+  const item = await prisma.udharItem.findUnique({
+    where: { id: itemId as string },
+    include: {
+      udharTransaction: {
+        include: { items: true }
+      }
+    }
+  });
+
+  if (!item || !item.udharTransaction) {
+    res.status(404);
+    throw new Error('Udhar item not found');
+  }
+
+  const txRecord = item.udharTransaction;
+  const newQty = quantity !== undefined && Number(quantity) > 0 ? Number(quantity) : item.quantity;
+  const newPriceAtTime = newQty > 0 ? parsedPrice / newQty : parsedPrice;
+
+  const result = await prisma.$transaction(async (tx: any) => {
+    const updatedItem = await tx.udharItem.update({
+      where: { id: itemId as string },
+      data: {
+        totalPrice: parsedPrice,
+        priceAtTime: newPriceAtTime,
+        quantity: newQty,
+        isPriceMissing: false,
+        ...(itemName !== undefined ? { itemName: String(itemName).trim() } : {}),
+        ...(takenBy !== undefined ? { takenBy: takenBy ? String(takenBy).trim() : null } : {})
+      }
+    });
+
+    const hasBundledSiblings = txRecord.items.some(
+      (s: any) => s.id !== itemId && s.totalPrice === null && !s.isPriceMissing
+    );
+
+    let newTxTotal = 0;
+    if (hasBundledSiblings) {
+      const oldContribution = item.isPriceMissing ? 0 : (item.totalPrice ?? item.quantity * item.priceAtTime);
+      newTxTotal = Math.max(0, txRecord.totalAmount - oldContribution + parsedPrice);
+    } else {
+      newTxTotal = txRecord.items.reduce((sum: number, s: any) => {
+        if (s.id === itemId) return sum + parsedPrice;
+        if (s.isPriceMissing) return sum;
+        return sum + (s.totalPrice ?? s.quantity * s.priceAtTime);
+      }, 0);
+    }
+
+    const anyRemainingMissing = txRecord.items.some((s: any) => s.id !== itemId && s.isPriceMissing);
+    const balanceDelta = newTxTotal - txRecord.totalAmount;
+
+    const updatedTx = await tx.udharTransaction.update({
+      where: { id: txRecord.id },
+      data: {
+        totalAmount: newTxTotal,
+        hasMissingPrice: anyRemainingMissing
+      }
+    });
+
+    if (!txRecord.isPaid && Math.abs(balanceDelta) > 0.001) {
+      await tx.customer.update({
+        where: { id: txRecord.customerId },
+        data: { currentBalance: { increment: balanceDelta } }
+      });
+    }
+
+    return { item: updatedItem, transaction: updatedTx, balanceDelta };
+  });
+
+  res.json(result);
+});
+
+export const updateUdharTransactionMeta = catchAsync(async (req: Request, res: Response) => {
+  const { transactionId } = req.params;
+  const { transactionDate, takenBy, description } = req.body;
+
+  const existing = await prisma.udharTransaction.findUnique({ where: { id: transactionId as string } });
+  if (!existing) {
+    res.status(404);
+    throw new Error('Transaction not found');
+  }
+
+  const data: any = {};
+  if (transactionDate !== undefined) {
+    const dt = new Date(transactionDate);
+    if (Number.isNaN(dt.getTime())) {
+      res.status(400);
+      throw new Error('Invalid transaction date');
+    }
+    data.transactionDate = dt;
+  }
+  if (takenBy !== undefined) {
+    data.takenBy = takenBy ? String(takenBy).trim() : null;
+  }
+  if (description !== undefined) {
+    data.description = description ? String(description).trim() : null;
+  }
+
+  const updated = await prisma.udharTransaction.update({
+    where: { id: transactionId as string },
+    data
+  });
+
+  res.json(updated);
 });
 export const deleteCustomer = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;

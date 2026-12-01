@@ -6,16 +6,18 @@ import ExcelJS from 'exceljs';
 interface OrderItem {
   priceAtTime: number;
   quantity: number;
+  isPriceMissing?: boolean;
   product: {
     buyPrice: number;
     piecesPerUnit: number;
     name: string;
     unit: string;
-  };
+  } | null;
 }
 
 const calcSaleProfit = (items: OrderItem[]) => 
   items.reduce((sum: number, i: OrderItem) => {
+    if (!i.product || i.isPriceMissing) return sum;
     const cost = i.product.piecesPerUnit > 1 ? i.product.buyPrice / i.product.piecesPerUnit : i.product.buyPrice;
     return sum + (i.priceAtTime - cost) * i.quantity;
   }, 0);
@@ -41,8 +43,8 @@ export const getDashboardStats = catchAsync(async (req: Request, res: Response) 
     prisma.customer.aggregate({ _sum: { currentBalance: true } }),
     prisma.product.findMany({ select: { buyPrice: true, salePrice: true, stock: true, piecesPerUnit: true } }),
     prisma.order.findMany({ where: { createdAt: { gte: todayStart } }, select: { totalAmount: true, items: { include: { product: { select: { buyPrice: true, piecesPerUnit: true } } } } } }),
-    prisma.udharTransaction.findMany({ where: { createdAt: { gte: todayStart } }, select: { totalAmount: true, items: { include: { product: { select: { buyPrice: true, piecesPerUnit: true } } } } } }),
-    prisma.udharTransaction.findMany({ include: { customer: { select: { name: true } } }, orderBy: { createdAt: 'desc' }, take: 5 }),
+    prisma.udharTransaction.findMany({ where: { transactionDate: { gte: todayStart } }, select: { totalAmount: true, items: { select: { priceAtTime: true, quantity: true, isPriceMissing: true, product: { select: { buyPrice: true, piecesPerUnit: true } } } } } }),
+    prisma.udharTransaction.findMany({ include: { customer: { select: { name: true } } }, orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }], take: 5 }),
     prisma.order.findMany({ orderBy: { createdAt: 'desc' }, take: 5 })
   ]);
 
@@ -53,14 +55,15 @@ export const getDashboardStats = catchAsync(async (req: Request, res: Response) 
   }, 0);
 
   // ✅ Today's Revenue: cash + udhar
-  const todayRevenue =
-    todayCashOrders.reduce((s: number, o: any) => s + o.totalAmount, 0) +
-    todayUdharSales.reduce((s: number, t: any) => s + t.totalAmount, 0);
+  const todayCashRevenue = todayCashOrders.reduce((s: number, o: any) => s + o.totalAmount, 0);
+  const todayUdharRevenue = todayUdharSales.reduce((s: number, t: any) => s + t.totalAmount, 0);
+  const todayRevenue = todayCashRevenue + todayUdharRevenue;
 
   // ✅ Today's Profit: revenue - cost of goods sold
   const calcProfit = (orders: any[]) =>
     orders.reduce((sum, o) =>
       sum + o.items.reduce((s: number, i: any) => {
+        if (!i.product || i.isPriceMissing) return s;
         const cost = i.product.piecesPerUnit > 1 ? i.product.buyPrice / i.product.piecesPerUnit : i.product.buyPrice;
         return s + (i.priceAtTime - cost) * i.quantity;
       }, 0), 0);
@@ -84,6 +87,8 @@ export const getDashboardStats = catchAsync(async (req: Request, res: Response) 
     totalUdhar: totalUdhar._sum.currentBalance || 0,
     totalStockValue,
     todayRevenue,
+    todayCashRevenue,
+    todayUdharRevenue,
     todayProfit,
     recentActivity
   });
@@ -107,9 +112,9 @@ export const getSalesReportData = catchAsync(async (req: Request, res: Response)
       orderBy: { createdAt: 'desc' }
     }),
     prisma.udharTransaction.findMany({
-      where: { createdAt: { gte: start, lte: end } },
+      where: { transactionDate: { gte: start, lte: end } },
       include: { customer: true, items: { include: { product: true } } },
-      orderBy: { createdAt: 'desc' }
+      orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }]
     })
   ]);
 
@@ -132,18 +137,18 @@ export const getSalesReportData = catchAsync(async (req: Request, res: Response)
     })),
     ...udharSales.map((s: any) => ({
       id: s.id,
-      date: s.createdAt,
+      date: s.transactionDate || s.createdAt,
       type: 'UDHAR',
       customer: s.customer.name,
       total: s.totalAmount,
       profit: calcSaleProfit(s.items as unknown as OrderItem[]),
-      items: s.items.map((i: any) => `${i.product.name} (${i.quantity} ${i.product.unit})`).join(', '),
+      items: s.items.map((i: any) => `${i.product?.name || i.itemName || 'Item'} (${i.quantity} ${i.product?.unit || i.unit || 'pcs'})`).join(', '),
       itemDetails: s.items.map((i: any) => ({
-        name: i.product.name,
+        name: i.product?.name || i.itemName || 'Item',
         quantity: i.quantity,
-        unit: i.product.unit,
+        unit: i.product?.unit || i.unit || 'pcs',
         price: i.priceAtTime,
-        total: i.priceAtTime * i.quantity
+        total: i.isPriceMissing ? 0 : (i.totalPrice ?? i.priceAtTime * i.quantity)
       }))
     }))
   ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -176,7 +181,7 @@ export const exportSalesReport = catchAsync(async (req: Request, res: Response) 
       include: { items: { include: { product: true } } }
     }),
     prisma.udharTransaction.findMany({
-      where: { createdAt: { gte: start, lte: end } },
+      where: { transactionDate: { gte: start, lte: end } },
       include: { customer: true, items: { include: { product: true } } }
     })
   ]);
@@ -208,9 +213,9 @@ export const exportSalesReport = catchAsync(async (req: Request, res: Response) 
 
   // Udhar Sales
   udharSales.forEach((tx: any) => {
-    const itemDetails = tx.items.map((i: any) => `${i.product.name} (${i.quantity} ${i.product.unit})`).join(' | ');
+    const itemDetails = tx.items.map((i: any) => `${i.product?.name || i.itemName || 'Item'} (${i.quantity} ${i.product?.unit || i.unit || 'pcs'})`).join(' | ');
     sheet.addRow({
-      date: tx.createdAt.toLocaleString(),
+      date: (tx.transactionDate || tx.createdAt).toLocaleString(),
       type: 'UDHAR',
       customer: tx.customer.name,
       items: itemDetails,
@@ -239,11 +244,8 @@ export const exportSalesReport = catchAsync(async (req: Request, res: Response) 
 
 export const getNotifications = catchAsync(async (req: Request, res: Response) => {
   const notifications = await prisma.adminNotification.findMany({
-    where: {
-      type: { notIn: ['LOW_STOCK', 'OUT_OF_STOCK'] }
-    },
     orderBy: { createdAt: 'desc' },
-    take: 30
+    take: 50
   });
   res.json(notifications);
 });

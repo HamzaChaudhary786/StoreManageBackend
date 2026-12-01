@@ -8,5 +8,6 @@ router.use(authMiddleware_1.protect, authMiddleware_1.authorizeAdmin);
 router.route('/')
     .get(orderController_1.getSalesHistory)
     .post(orderController_1.createSale);
+router.delete('/:id', orderController_1.revertCashSale);
 exports.default = router;
 //# sourceMappingURL=orderRoutes.js.map

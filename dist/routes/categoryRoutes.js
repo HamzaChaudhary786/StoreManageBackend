@@ -8,5 +8,8 @@ router.use(authMiddleware_1.protect, authMiddleware_1.authorizeAdmin);
 router.route('/')
     .get(categoryController_1.getCategories)
     .post(categoryController_1.createCategory);
+router.route('/:id')
+    .patch(categoryController_1.updateCategory)
+    .delete(categoryController_1.deleteCategory);
 exports.default = router;
 //# sourceMappingURL=categoryRoutes.js.map

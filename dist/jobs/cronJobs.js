@@ -5,14 +5,14 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.setupCronJobs = void 0;
 const node_cron_1 = __importDefault(require("node-cron"));
-const server_1 = require("../server");
+const prisma_1 = require("../lib/prisma");
 const whatsappService_1 = require("../services/whatsappService");
 const setupCronJobs = () => {
     // Run on the 1st day of every month at 10:00 AM
     node_cron_1.default.schedule('0 10 1 * *', async () => {
         console.log('Running monthly Udhar reminder cron job...');
         try {
-            const customersWithBalance = await server_1.prisma.customer.findMany({
+            const customersWithBalance = await prisma_1.prisma.customer.findMany({
                 where: { currentBalance: { gt: 0 } },
                 select: { name: true, phone: true, currentBalance: true, id: true }
             });

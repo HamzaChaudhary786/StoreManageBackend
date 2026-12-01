@@ -5,4 +5,5 @@ import { Request, Response } from 'express';
  */
 export declare const createSale: (req: Request, res: Response, next: import("express").NextFunction) => void;
 export declare const getSalesHistory: (req: Request, res: Response, next: import("express").NextFunction) => void;
+export declare const revertCashSale: (req: Request, res: Response, next: import("express").NextFunction) => void;
 //# sourceMappingURL=orderController.d.ts.map

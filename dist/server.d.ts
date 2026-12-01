@@ -1,2 +1,2 @@
-export declare const prisma: any;
+export {};
 //# sourceMappingURL=server.d.ts.map

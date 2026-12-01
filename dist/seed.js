@@ -6,7 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const client_1 = require("@prisma/client");
 const adapter_pg_1 = require("@prisma/adapter-pg");
 const pg_1 = require("pg");
-const bcrypt_1 = __importDefault(require("bcrypt"));
+const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const dotenv_1 = __importDefault(require("dotenv"));
 dotenv_1.default.config();
 const pool = new pg_1.Pool({ connectionString: process.env.DIRECT_URL || process.env.DATABASE_URL });
@@ -21,7 +21,7 @@ async function main() {
         console.log(`Admin ${email} already exists`);
         return;
     }
-    const hashedPassword = await bcrypt_1.default.hash(password, 10);
+    const hashedPassword = await bcryptjs_1.default.hash(password, 10);
     await prisma.admin.create({
         data: {
             email,

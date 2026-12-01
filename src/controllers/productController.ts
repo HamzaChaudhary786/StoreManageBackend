@@ -94,22 +94,76 @@ export const createProduct = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const updateProduct = catchAsync(async (req: Request, res: Response) => {
-  const { name, description, sku, buyPrice, salePrice, minStockLevel, categoryId, images, unit, piecesPerUnit } = req.body;
+  const { name, description, sku, buyPrice, salePrice, minStockLevel, categoryId, images, unit, piecesPerUnit, stock } = req.body;
+  const productId = req.params.id as string;
 
-  const product = await prisma.product.update({
-    where: { id: req.params.id as string },
+  const existingProduct = await prisma.product.findUnique({ where: { id: productId } });
+  if (!existingProduct) {
+    res.status(404);
+    throw new Error('Product not found');
+  }
+
+  let targetStock = existingProduct.stock;
+  if (stock !== undefined && stock !== null && stock !== '') {
+    const parsed = typeof stock === 'number' ? stock : parseFloat(stock);
+    if (Number.isNaN(parsed)) {
+      res.status(400);
+      throw new Error('Invalid stock value');
+    }
+    if (parsed < 0) {
+      res.status(400);
+      throw new Error('Stock cannot be negative');
+    }
+    targetStock = parsed;
+  }
+
+  const updatedProduct = await prisma.product.update({
+    where: { id: productId },
     data: {
-      name, description, sku,
+      name,
+      description,
+      sku: sku || null,
       buyPrice: parseFloat(buyPrice),
       salePrice: parseFloat(salePrice),
-      minStockLevel: parseFloat(minStockLevel) || 5,
-      categoryId, images,
+      minStockLevel: minStockLevel !== undefined ? parseFloat(minStockLevel) : existingProduct.minStockLevel,
+      categoryId,
+      images: images || existingProduct.images,
       unit: unit || 'pcs',
-      piecesPerUnit: parseInt(piecesPerUnit) || 1
+      piecesPerUnit: piecesPerUnit ? parseInt(piecesPerUnit) : existingProduct.piecesPerUnit,
+      stock: targetStock,
     }
   });
 
-  res.json(product);
+  const stockChange = targetStock - existingProduct.stock;
+  if (stockChange !== 0) {
+    await prisma.stockLog.create({
+      data: {
+        productId,
+        change: stockChange,
+        previous: existingProduct.stock,
+        current: updatedProduct.stock,
+        reason: 'PRODUCT_UPDATE'
+      }
+    });
+  }
+
+  // ✅ Trigger low stock alert notification if stock is low or out of stock
+  if (updatedProduct.stock <= updatedProduct.minStockLevel) {
+    const notifType = updatedProduct.stock === 0 ? 'OUT_OF_STOCK' : 'LOW_STOCK';
+    await prisma.adminNotification.create({
+      data: {
+        title: updatedProduct.stock === 0 ? 'Out of Stock Alert' : 'Low Stock Alert',
+        message: `"${updatedProduct.name}" has ${updatedProduct.stock.toFixed(2)} ${updatedProduct.unit} left (Min level: ${updatedProduct.minStockLevel}).`,
+        type: notifType
+      }
+    });
+  }
+
+  const costPerRetailUnit = updatedProduct.piecesPerUnit > 1 ? updatedProduct.buyPrice / updatedProduct.piecesPerUnit : updatedProduct.buyPrice;
+  const profit = updatedProduct.salePrice - costPerRetailUnit;
+  const profitMargin = costPerRetailUnit > 0 ? (profit / costPerRetailUnit) * 100 : 0;
+
+  res.json({ ...updatedProduct, profit, profitMargin, costPerRetailUnit });
 });
 
 export const updateStock = catchAsync(async (req: Request, res: Response) => {
@@ -119,8 +173,14 @@ export const updateStock = catchAsync(async (req: Request, res: Response) => {
   const currentProduct = await prisma.product.findUnique({ where: { id: productId } });
   if (!currentProduct) { res.status(404); throw new Error('Product not found'); }
 
+  const changeNum = typeof change === 'number' ? change : parseFloat(change);
+  if (Number.isNaN(changeNum)) {
+    res.status(400);
+    throw new Error('Invalid stock change value');
+  }
+
   // ✅ Guard: prevent negative stock on manual adjustments
-  const newStock = currentProduct.stock + parseFloat(change);
+  const newStock = currentProduct.stock + changeNum;
   if (newStock < 0) {
     res.status(400);
     throw new Error(`Insufficient stock. Available: ${currentProduct.stock}`);
@@ -128,19 +188,51 @@ export const updateStock = catchAsync(async (req: Request, res: Response) => {
 
   const updatedProduct = await prisma.product.update({
     where: { id: productId },
-    data: { stock: { increment: parseFloat(change) } }
+    data: { stock: newStock }
   });
 
   await prisma.stockLog.create({
-    data: { productId, change: parseFloat(change), previous: currentProduct.stock, current: updatedProduct.stock, reason: reason || 'MANUAL_UPDATE' }
+    data: {
+      productId,
+      change: changeNum,
+      previous: currentProduct.stock,
+      current: updatedProduct.stock,
+      reason: reason || 'MANUAL_UPDATE'
+    }
   });
+
+  // ✅ Trigger low stock alert notification if stock drops to/below minStockLevel
+  if (updatedProduct.stock <= updatedProduct.minStockLevel) {
+    const notifType = updatedProduct.stock === 0 ? 'OUT_OF_STOCK' : 'LOW_STOCK';
+    await prisma.adminNotification.create({
+      data: {
+        title: updatedProduct.stock === 0 ? 'Out of Stock Alert' : 'Low Stock Alert',
+        message: `"${updatedProduct.name}" has ${updatedProduct.stock.toFixed(2)} ${updatedProduct.unit} left (Min level: ${updatedProduct.minStockLevel}).`,
+        type: notifType
+      }
+    });
+  }
 
   res.json(updatedProduct);
 });
 
 export const deleteProduct = catchAsync(async (req: Request, res: Response) => {
-  await prisma.product.delete({ where: { id: req.params.id as string } });
-  res.json({ message: 'Product removed' });
+  const productId = req.params.id as string;
+
+  const existingProduct = await prisma.product.findUnique({ where: { id: productId } });
+  if (!existingProduct) {
+    res.status(404);
+    throw new Error('Product not found');
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.stockLog.deleteMany({ where: { productId } });
+    await tx.udharItem.deleteMany({ where: { productId } });
+    await tx.orderItem.deleteMany({ where: { productId } });
+    await tx.product.delete({ where: { id: productId } });
+  });
+
+  res.json({ message: 'Product removed successfully' });
 });
 
 export const bulkImportProducts = catchAsync(async (req: Request, res: Response) => {

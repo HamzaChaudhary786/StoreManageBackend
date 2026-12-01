@@ -61,25 +61,37 @@ model Customer {
 }
 
 model UdharTransaction {
-  id          String      @id @default(uuid())
-  customerId  String
-  customer    Customer    @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  totalAmount Float
-  description String?
-  items       UdharItem[]
-  isPaid      Boolean     @default(false)
-  createdAt   DateTime    @default(now())
-  updatedAt   DateTime    @updatedAt
+  id              String      @id @default(uuid())
+  customerId      String
+  customer        Customer    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  totalAmount     Float
+  description     String?
+  transactionDate DateTime    @default(now())
+  takenBy         String?
+  source          String      @default("MANUAL") // "MANUAL", "POS", "SCANNER"
+  hasMissingPrice Boolean     @default(false)
+  stockDeducted   Boolean     @default(true)
+  scanRawText     String?
+  items           UdharItem[]
+  isPaid          Boolean     @default(false)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
 }
 
 model UdharItem {
   id                 String           @id @default(uuid())
   udharTransactionId String
   udharTransaction   UdharTransaction @relation(fields: [udharTransactionId], references: [id], onDelete: Cascade)
-  productId          String
-  product            Product          @relation(fields: [productId], references: [id])
+  productId          String?
+  product            Product?         @relation(fields: [productId], references: [id], onDelete: SetNull)
+  itemName           String?
+  unit               String?
+  takenBy            String?
   quantity           Float
   priceAtTime        Float
+  totalPrice         Float?
+  isPriceMissing     Boolean          @default(false)
+  rawText            String?
 }
 
 model Order {
@@ -95,7 +107,7 @@ model OrderItem {
   orderId     String
   order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   productId   String
-  product     Product  @relation(fields: [productId], references: [id])
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
   quantity    Float
   priceAtTime Float
 }

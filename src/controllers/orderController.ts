@@ -30,11 +30,13 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
           customerId,
           totalAmount,
           description: description || 'POS Udhar Sale',
+          source: 'POS',
           items: {
             create: items.map((i: any) => ({
               productId: i.productId,
               quantity: i.quantity,
-              priceAtTime: i.priceAtTime
+              priceAtTime: i.priceAtTime,
+              totalPrice: i.quantity * i.priceAtTime
             }))
           }
         }
@@ -61,9 +63,15 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
       });
     }
 
-    // 3. Validate & Update Product Stocks + Log
+    // 3. Batch Validate & Update Product Stocks + Log
+    const productIds = items.map((i: any) => i.productId);
+    const existingProducts = await tx.product.findMany({
+      where: { id: { in: productIds } }
+    });
+    const productMap = new Map<string, any>(existingProducts.map((p: any) => [p.id, p]));
+
     for (const item of items) {
-      const product = await tx.product.findUnique({ where: { id: item.productId } });
+      const product = productMap.get(item.productId);
       if (!product) throw new Error(`Product not found: ${item.productId}`);
 
       // ✅ Negative stock guard
@@ -99,7 +107,7 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
     }
 
     return sale;
-  });
+  }, { timeout: 20000, maxWait: 10000 });
 
   res.status(201).json(transaction);
 });

@@ -1,10 +1,53 @@
 import { Router } from 'express';
-import { getCustomers, getCustomerById, createCustomer, addUdharTransaction, payUdhar, revertTransaction, paySpecificTransaction, deleteCustomer, updateCustomer } from '../controllers/customerController';
+import multer from 'multer';
+import {
+  getCustomers,
+  getCustomerById,
+  createCustomer,
+  addUdharTransaction,
+  payUdhar,
+  revertTransaction,
+  paySpecificTransaction,
+  deleteCustomer,
+  updateCustomer,
+  updateUdharItemPrice,
+  updateUdharTransactionMeta
+} from '../controllers/customerController';
+import {
+  getScannerStatus,
+  analyzeUdharBook,
+  commitScannedEntries
+} from '../controllers/scannerController';
 import { protect, authorizeAdmin } from '../middlewares/authMiddleware';
 
 const router = Router();
 
+const scannerUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024, files: 5 },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype && file.mimetype.startsWith('image/')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only image files are allowed for scanning'));
+    }
+  }
+});
+
 router.use(protect, authorizeAdmin);
+
+// Udhar Book AI Scanner routes (must appear BEFORE /:id)
+router.get('/scanner/status', getScannerStatus);
+router.post('/scanner/analyze', scannerUpload.array('images', 5), analyzeUdharBook);
+router.post('/scanner/commit', commitScannedEntries);
+
+// Transaction & Payment routes (must appear BEFORE /:id)
+router.post('/transaction', addUdharTransaction);
+router.patch('/transaction/:transactionId', updateUdharTransactionMeta);
+router.delete('/transaction/:transactionId', revertTransaction);
+router.patch('/transaction-item/:itemId/price', updateUdharItemPrice);
+router.post('/pay', payUdhar);
+router.post('/pay-transaction/:id', paySpecificTransaction);
 
 router.route('/')
   .get(getCustomers)
@@ -14,10 +57,5 @@ router.route('/:id')
   .get(getCustomerById)
   .patch(updateCustomer)
   .delete(deleteCustomer);
-
-router.post('/transaction', addUdharTransaction);
-router.delete('/transaction/:transactionId', revertTransaction);
-router.post('/pay', payUdhar);
-router.post('/pay-transaction/:id', paySpecificTransaction);
 
 export default router;
