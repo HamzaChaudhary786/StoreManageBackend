@@ -7,6 +7,7 @@ exports.commitScannedEntries = exports.analyzeUdharBook = exports.deleteScannerC
 const crypto_1 = __importDefault(require("crypto"));
 const prisma_1 = require("../lib/prisma");
 const ensureScannerSchema_1 = require("../lib/ensureScannerSchema");
+const khataPhotoHelper_1 = require("../lib/khataPhotoHelper");
 const scannerConfig_1 = require("../lib/scannerConfig");
 const khataDedupe_1 = require("../lib/khataDedupe");
 const catchAsync_1 = require("../utils/catchAsync");
@@ -107,16 +108,8 @@ function parseTransactionDate(dateStr) {
 }
 exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => {
     await (0, ensureScannerSchema_1.ensureScannerSchema)();
-    const { entries, deductStock = false, scannedImages = [] } = req.body;
-    if (!Array.isArray(entries) || entries.length === 0) {
-        res.status(400);
-        throw new Error('No entries provided to save.');
-    }
-    const activeEntries = entries.filter((e) => e && e.included !== false);
-    if (activeEntries.length === 0) {
-        res.status(400);
-        throw new Error('Please select at least one entry to save.');
-    }
+    const { entries = [], deductStock = false, scannedImages = [], targetCustomerId, pageLabel, pageNote } = req.body;
+    const activeEntries = Array.isArray(entries) ? entries.filter((e) => e && e.included !== false) : [];
     // Index uploaded scanned images by imageIndex for saving into CustomerKhataPhoto
     const imageInputMap = new Map();
     if (Array.isArray(scannedImages)) {
@@ -132,6 +125,42 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
                 });
             }
         }
+    }
+    // Fallback photo-only save if scan extracted 0 entries (or user chose to save photo without entries)
+    if (activeEntries.length === 0) {
+        if (typeof targetCustomerId === 'string' && targetCustomerId.trim() && imageInputMap.size > 0) {
+            const custId = targetCustomerId.trim();
+            const customer = await prisma_1.prisma.customer.findUnique({ where: { id: custId } });
+            if (!customer) {
+                res.status(404);
+                throw new Error('Selected customer not found');
+            }
+            const batchInputs = Array.from(imageInputMap.entries()).map(([idx, img]) => ({
+                base64: img.base64,
+                mimeType: img.mimeType,
+                pageLabel: typeof pageLabel === 'string' && pageLabel.trim() ? `${pageLabel.trim()} ${idx + 1}` : `Scanned Page ${idx + 1}`,
+                rawTranscript: typeof pageNote === 'string' && pageNote.trim() ? pageNote.trim() : null,
+            }));
+            const photoResult = await prisma_1.prisma.$transaction(async (tx) => (0, khataPhotoHelper_1.saveBatchKhataPhotos)(tx, custId, batchInputs, 'Scanned Page'));
+            res.status(201).json({
+                message: photoResult.savedPhotosCount > 0
+                    ? `Khata photo(s) saved to ${customer.name}'s Khata`
+                    : 'Photo already saved in Khata (duplicate skipped)',
+                photoOnlySaved: true,
+                createdTransactions: 0,
+                createdPayments: 0,
+                createdCustomersCount: 0,
+                createdCustomerIds: [],
+                touchedCustomerIds: [custId],
+                missingPriceItemsCount: 0,
+                savedPhotosCount: photoResult.savedPhotosCount,
+                reusedExistingPhotosCount: photoResult.reusedExistingPhotosCount,
+                skippedDuplicateEntriesCount: 0,
+            });
+            return;
+        }
+        res.status(400);
+        throw new Error(!Array.isArray(entries) || entries.length === 0 ? 'No entries provided to save.' : 'Please select at least one entry to save.');
     }
     const summary = await prisma_1.prisma.$transaction(async (tx) => {
         const batchCustomerMap = new Map();
@@ -267,37 +296,24 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
                 return null;
             const groupEntries = groupEntriesMap.get(cacheKey) || [];
             const contentSignature = (0, khataDedupe_1.buildContentSignature)(groupEntries);
-            // Deduplicate: check if this customer already has the exact imageHash OR identical contentSignature
-            const existingPhoto = await tx.customerKhataPhoto.findFirst({
-                where: {
-                    customerId,
-                    OR: [{ imageHash: imgObj.imageHash }, { contentSignature }],
-                },
-            });
-            if (existingPhoto) {
-                savedPhotoCache.set(cacheKey, existingPhoto.id);
-                reusedExistingPhotosCount++;
-                return existingPhoto.id;
-            }
             const rawTranscript = groupEntries
                 .map((e) => e.rawLineText)
                 .filter(Boolean)
                 .join('\n')
                 .slice(0, 4000);
-            const createdPhoto = await tx.customerKhataPhoto.create({
-                data: {
-                    customerId,
-                    imageData: `data:${imgObj.mimeType};base64,${imgObj.base64}`,
-                    mimeType: imgObj.mimeType,
-                    imageHash: imgObj.imageHash,
-                    contentSignature,
-                    pageLabel: `Scanned Page ${imageIndex + 1}`,
-                    rawTranscript: rawTranscript || null,
-                },
+            const photoSaveRes = await (0, khataPhotoHelper_1.upsertSingleKhataPhoto)(tx, customerId, {
+                base64: imgObj.base64,
+                mimeType: imgObj.mimeType,
+                contentSignature,
+                pageLabel: `Scanned Page ${imageIndex + 1}`,
+                rawTranscript: rawTranscript || null,
             });
-            savedPhotoCache.set(cacheKey, createdPhoto.id);
-            savedPhotosCount++;
-            return createdPhoto.id;
+            savedPhotoCache.set(cacheKey, photoSaveRes.photoId);
+            if (photoSaveRes.reused)
+                reusedExistingPhotosCount++;
+            else
+                savedPhotosCount++;
+            return photoSaveRes.photoId;
         };
         for (const { entry, customerId, imageIndex } of resolvedEntries) {
             touchedCustomerIds.add(customerId);

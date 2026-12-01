@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { ensureScannerSchema } from '../lib/ensureScannerSchema';
+import { normalizeKhataPhotoInputs, saveBatchKhataPhotos } from '../lib/khataPhotoHelper';
 import { catchAsync } from '../utils/catchAsync';
 
 export const getCustomers = catchAsync(async (req: Request, res: Response) => {
@@ -524,6 +525,61 @@ export const getCustomerKhataPhotos = catchAsync(async (req: Request, res: Respo
   });
 
   res.json(photos);
+});
+
+export const uploadCustomerKhataPhotos = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
+  const customerId = req.params.id as string;
+
+  const customer = await prisma.customer.findUnique({ where: { id: customerId } });
+  if (!customer) {
+    res.status(404);
+    throw new Error('Customer not found');
+  }
+
+  const photosInput = normalizeKhataPhotoInputs(req.body);
+  if (photosInput.length === 0) {
+    res.status(400);
+    throw new Error('Please provide at least one photo to save.');
+  }
+  if (photosInput.length > 5) {
+    res.status(400);
+    throw new Error('Maximum 5 photos can be uploaded at once.');
+  }
+
+  const labelPrefix =
+    typeof req.body?.pageLabel === 'string' && req.body.pageLabel.trim()
+      ? req.body.pageLabel.trim()
+      : 'Khata Page';
+
+  const result = await prisma.$transaction(async (tx: any) => {
+    return saveBatchKhataPhotos(tx, customerId, photosInput, labelPrefix);
+  });
+
+  const savedPhotos = await prisma.customerKhataPhoto.findMany({
+    where: { id: { in: result.photoIds } },
+    select: {
+      id: true,
+      customerId: true,
+      imageData: true,
+      mimeType: true,
+      pageLabel: true,
+      rawTranscript: true,
+      createdAt: true,
+      _count: { select: { transactions: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  res.status(201).json({
+    message:
+      result.savedPhotosCount > 0
+        ? `Saved ${result.savedPhotosCount} Khata photo(s) to ${customer.name}'s Khata.`
+        : 'Photo already saved in Khata (duplicate skipped).',
+    savedPhotosCount: result.savedPhotosCount,
+    reusedExistingPhotosCount: result.reusedExistingPhotosCount,
+    photos: savedPhotos,
+  });
 });
 
 export const deleteCustomerKhataPhoto = catchAsync(async (req: Request, res: Response) => {

@@ -1,8 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.updateCustomer = exports.deleteCustomerKhataPhoto = exports.getCustomerKhataPhotos = exports.deleteCustomer = exports.updateUdharTransactionMeta = exports.updateUdharItemPrice = exports.revertTransaction = exports.paySpecificTransaction = exports.payUdhar = exports.addUdharTransaction = exports.createCustomer = exports.getCustomerById = exports.getCustomers = void 0;
+exports.updateCustomer = exports.deleteCustomerKhataPhoto = exports.uploadCustomerKhataPhotos = exports.getCustomerKhataPhotos = exports.deleteCustomer = exports.updateUdharTransactionMeta = exports.updateUdharItemPrice = exports.revertTransaction = exports.paySpecificTransaction = exports.payUdhar = exports.addUdharTransaction = exports.createCustomer = exports.getCustomerById = exports.getCustomers = void 0;
 const prisma_1 = require("../lib/prisma");
 const ensureScannerSchema_1 = require("../lib/ensureScannerSchema");
+const khataPhotoHelper_1 = require("../lib/khataPhotoHelper");
 const catchAsync_1 = require("../utils/catchAsync");
 exports.getCustomers = (0, catchAsync_1.catchAsync)(async (req, res) => {
     const keyword = req.query.keyword;
@@ -469,6 +470,52 @@ exports.getCustomerKhataPhotos = (0, catchAsync_1.catchAsync)(async (req, res) =
         orderBy: { createdAt: 'desc' }
     });
     res.json(photos);
+});
+exports.uploadCustomerKhataPhotos = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
+    const customerId = req.params.id;
+    const customer = await prisma_1.prisma.customer.findUnique({ where: { id: customerId } });
+    if (!customer) {
+        res.status(404);
+        throw new Error('Customer not found');
+    }
+    const photosInput = (0, khataPhotoHelper_1.normalizeKhataPhotoInputs)(req.body);
+    if (photosInput.length === 0) {
+        res.status(400);
+        throw new Error('Please provide at least one photo to save.');
+    }
+    if (photosInput.length > 5) {
+        res.status(400);
+        throw new Error('Maximum 5 photos can be uploaded at once.');
+    }
+    const labelPrefix = typeof req.body?.pageLabel === 'string' && req.body.pageLabel.trim()
+        ? req.body.pageLabel.trim()
+        : 'Khata Page';
+    const result = await prisma_1.prisma.$transaction(async (tx) => {
+        return (0, khataPhotoHelper_1.saveBatchKhataPhotos)(tx, customerId, photosInput, labelPrefix);
+    });
+    const savedPhotos = await prisma_1.prisma.customerKhataPhoto.findMany({
+        where: { id: { in: result.photoIds } },
+        select: {
+            id: true,
+            customerId: true,
+            imageData: true,
+            mimeType: true,
+            pageLabel: true,
+            rawTranscript: true,
+            createdAt: true,
+            _count: { select: { transactions: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+    });
+    res.status(201).json({
+        message: result.savedPhotosCount > 0
+            ? `Saved ${result.savedPhotosCount} Khata photo(s) to ${customer.name}'s Khata.`
+            : 'Photo already saved in Khata (duplicate skipped).',
+        savedPhotosCount: result.savedPhotosCount,
+        reusedExistingPhotosCount: result.reusedExistingPhotosCount,
+        photos: savedPhotos,
+    });
 });
 exports.deleteCustomerKhataPhoto = (0, catchAsync_1.catchAsync)(async (req, res) => {
     await (0, ensureScannerSchema_1.ensureScannerSchema)();

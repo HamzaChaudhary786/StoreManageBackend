@@ -39,7 +39,9 @@ router.post('/pay-transaction/:id', customerController_1.paySpecificTransaction)
 router.route('/')
     .get(customerController_1.getCustomers)
     .post(customerController_1.createCustomer);
-router.get('/:id/khata-photos', customerController_1.getCustomerKhataPhotos);
+router.route('/:id/khata-photos')
+    .get(customerController_1.getCustomerKhataPhotos)
+    .post(customerController_1.uploadCustomerKhataPhotos);
 router.route('/:id')
     .get(customerController_1.getCustomerById)
     .patch(customerController_1.updateCustomer)

@@ -13,6 +13,7 @@ import {
   updateUdharItemPrice,
   updateUdharTransactionMeta,
   getCustomerKhataPhotos,
+  uploadCustomerKhataPhotos,
   deleteCustomerKhataPhoto
 } from '../controllers/customerController';
 import {
@@ -60,7 +61,9 @@ router.route('/')
   .get(getCustomers)
   .post(createCustomer);
 
-router.get('/:id/khata-photos', getCustomerKhataPhotos);
+router.route('/:id/khata-photos')
+  .get(getCustomerKhataPhotos)
+  .post(uploadCustomerKhataPhotos);
 
 router.route('/:id')
   .get(getCustomerById)
