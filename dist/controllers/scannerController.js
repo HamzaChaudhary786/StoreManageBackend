@@ -13,7 +13,7 @@ exports.getScannerStatus = (0, catchAsync_1.catchAsync)(async (_req, res) => {
     res.json({
         configured,
         provider: 'gemini',
-        model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+        model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
     });
 });
 exports.analyzeUdharBook = (0, catchAsync_1.catchAsync)(async (req, res) => {

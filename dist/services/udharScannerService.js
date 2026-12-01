@@ -7,10 +7,20 @@ exports.normalizeDigits = normalizeDigits;
 exports.analyzeUdharImages = analyzeUdharImages;
 const axios_1 = __importDefault(require("axios"));
 const prisma_1 = require("../lib/prisma");
-const DEFAULT_MODELS = [
-    process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-    'gemini-2.5-pro',
+const DEPRECATED_MODELS = new Set([
+    'gemini-1.5-flash',
+    'gemini-1.5-pro',
     'gemini-2.0-flash',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+]);
+const ENV_GEMINI_MODEL = (process.env.GEMINI_MODEL || '').trim();
+const DEFAULT_MODELS = [
+    ...(ENV_GEMINI_MODEL && !DEPRECATED_MODELS.has(ENV_GEMINI_MODEL) ? [ENV_GEMINI_MODEL] : []),
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-flash-latest',
+    'gemini-3-flash-preview',
 ];
 // Bilingual dictionary for Pakistani Kiryana / General Store items (Urdu + Roman Urdu + English)
 const PRODUCT_SYNONYM_GROUPS = [
@@ -525,10 +535,13 @@ async function analyzeUdharImages(images, options = {}) {
     const uniqueModels = Array.from(new Set(DEFAULT_MODELS));
     for (const model of uniqueModels) {
         try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
             const res = await axios_1.default.post(url, requestBody, {
-                headers: { 'Content-Type': 'application/json' },
-                timeout: 55000,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-goog-api-key': apiKey,
+                },
+                timeout: 25000,
             });
             rawResponse = res.data;
             usedModel = model;
@@ -537,12 +550,9 @@ async function analyzeUdharImages(images, options = {}) {
         catch (err) {
             lastError = err;
             const status = err?.response?.status;
-            const msg = err?.response?.data?.error?.message || err.message || '';
-            // Retry another model only if model not found or unavailable
-            if (status === 404 || msg.toLowerCase().includes('not found')) {
-                continue;
-            }
-            if (status === 400 && msg.toLowerCase().includes('api key')) {
+            const msg = String(err?.response?.data?.error?.message || err.message || '');
+            const lower = msg.toLowerCase();
+            if (status === 400 && (lower.includes('api key') || lower.includes('api_key_invalid'))) {
                 const keyErr = new Error('Invalid Gemini API key. Please check your GEMINI_API_KEY.');
                 keyErr.statusCode = 400;
                 throw keyErr;
@@ -552,16 +562,28 @@ async function analyzeUdharImages(images, options = {}) {
                 authErr.statusCode = status;
                 throw authErr;
             }
-            if (status === 429) {
-                const rateErr = new Error('Gemini API rate limit reached. Please wait a few seconds and try again.');
-                rateErr.statusCode = 429;
-                throw rateErr;
+            // Fall back to the next working model on deprecation, 404, temporary 503 high demand, 429 rate limit, or timeout
+            if (status === 404 ||
+                status === 503 ||
+                status === 500 ||
+                status === 429 ||
+                err?.code === 'ECONNABORTED' ||
+                lower.includes('not found') ||
+                lower.includes('no longer available') ||
+                lower.includes('high demand')) {
+                continue;
             }
-            throw new Error(`Gemini Vision scan failed: ${msg}`);
+            const apiErr = new Error(`Gemini Vision scan failed: ${msg}`);
+            apiErr.statusCode = status || 502;
+            throw apiErr;
         }
     }
     if (!rawResponse) {
-        throw new Error(`Gemini Vision failed across models: ${lastError?.response?.data?.error?.message || lastError?.message || 'Unknown error'}`);
+        const finalStatus = lastError?.response?.status;
+        const finalMsg = lastError?.response?.data?.error?.message || lastError?.message || 'Unknown error';
+        const failErr = new Error(`Gemini Vision failed across models: ${finalMsg}`);
+        failErr.statusCode = finalStatus === 429 ? 429 : finalStatus === 503 ? 503 : 502;
+        throw failErr;
     }
     const candidateText = rawResponse?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!candidateText) {

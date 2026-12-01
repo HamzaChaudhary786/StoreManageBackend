@@ -9,7 +9,7 @@ export const getScannerStatus = catchAsync(async (_req: Request, res: Response) 
   res.json({
     configured,
     provider: 'gemini',
-    model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
   });
 });
 
