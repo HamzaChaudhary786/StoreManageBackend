@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
+import { ensureScannerSchema } from '../lib/ensureScannerSchema';
 import { catchAsync } from '../utils/catchAsync';
 import { analyzeUdharImages, ScannedImageInput } from '../services/udharScannerService';
 
@@ -14,6 +15,7 @@ export const getScannerStatus = catchAsync(async (_req: Request, res: Response) 
 });
 
 export const analyzeUdharBook = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const images: ScannedImageInput[] = [];
 
   // Support multipart file uploads (via multer memoryStorage)
@@ -82,6 +84,7 @@ function parseTransactionDate(dateStr: string | undefined): Date {
 }
 
 export const commitScannedEntries = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const { entries, deductStock = false } = req.body;
 
   if (!Array.isArray(entries) || entries.length === 0) {

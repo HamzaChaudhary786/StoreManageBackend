@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
+import { ensureScannerSchema } from '../lib/ensureScannerSchema';
 import { catchAsync } from '../utils/catchAsync';
 
 export const getCustomers = catchAsync(async (req: Request, res: Response) => {
@@ -13,45 +14,96 @@ export const getCustomers = catchAsync(async (req: Request, res: Response) => {
     ];
   }
 
-  const customers = await prisma.customer.findMany({
-    where,
-    orderBy: { name: 'asc' },
-    include: {
-      udharTransactions: {
-        where: { hasMissingPrice: true },
-        select: {
-          items: {
-            where: { isPriceMissing: true },
-            select: { id: true }
+  const schemaOk = await ensureScannerSchema();
+
+  if (schemaOk) {
+    try {
+      const customers = await prisma.customer.findMany({
+        where,
+        orderBy: { name: 'asc' },
+        include: {
+          udharTransactions: {
+            where: { hasMissingPrice: true },
+            select: {
+              items: {
+                where: { isPriceMissing: true },
+                select: { id: true }
+              }
+            }
           }
         }
-      }
+      });
+
+      const enriched = customers.map((c: any) => {
+        const missingPriceCount = (c.udharTransactions || []).reduce(
+          (sum: number, tx: any) => sum + (tx.items?.length || 0),
+          0
+        );
+        const { udharTransactions: _omit, ...rest } = c;
+        return { ...rest, missingPriceCount };
+      });
+
+      return res.json(enriched);
+    } catch (err: any) {
+      console.warn('[getCustomers] Falling back to basic query:', err?.message || err);
     }
-  });
+  }
 
-  const enriched = customers.map((c: any) => {
-    const missingPriceCount = (c.udharTransactions || []).reduce(
-      (sum: number, tx: any) => sum + (tx.items?.length || 0),
-      0
-    );
-    const { udharTransactions: _omit, ...rest } = c;
-    return { ...rest, missingPriceCount };
-  });
-
-  res.json(enriched);
+  const fallbackCustomers = await prisma.customer.findMany({ where, orderBy: { name: 'asc' } });
+  res.json(fallbackCustomers.map((c: any) => ({ ...c, missingPriceCount: 0 })));
 });
 
 export const getCustomerById = catchAsync(async (req: Request, res: Response) => {
-  const customer = await prisma.customer.findUnique({
-    where: { id: req.params.id as string },
-    include: {
-      udharTransactions: {
-        include: { items: { include: { product: true } } },
-        orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }]
-      },
-      paymentLogs: { orderBy: { createdAt: 'desc' } }   // ✅ full payment history
+  const schemaOk = await ensureScannerSchema();
+
+  let customer: any = null;
+  if (schemaOk) {
+    try {
+      customer = await prisma.customer.findUnique({
+        where: { id: req.params.id as string },
+        include: {
+          udharTransactions: {
+            include: { items: { include: { product: true } } },
+            orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }]
+          },
+          paymentLogs: { orderBy: { createdAt: 'desc' } }
+        }
+      });
+    } catch (err: any) {
+      console.warn('[getCustomerById] Falling back to legacy query:', err?.message || err);
     }
-  });
+  }
+
+  if (!customer) {
+    customer = await prisma.customer.findUnique({
+      where: { id: req.params.id as string },
+      include: {
+        udharTransactions: {
+          select: {
+            id: true,
+            customerId: true,
+            totalAmount: true,
+            description: true,
+            isPaid: true,
+            createdAt: true,
+            updatedAt: true,
+            items: {
+              select: {
+                id: true,
+                udharTransactionId: true,
+                productId: true,
+                quantity: true,
+                priceAtTime: true,
+                product: true
+              }
+            }
+          },
+          orderBy: { createdAt: 'desc' }
+        },
+        paymentLogs: { orderBy: { createdAt: 'desc' } }
+      }
+    });
+  }
 
   if (!customer) { res.status(404); throw new Error('Customer not found'); }
   res.json(customer);
@@ -68,6 +120,7 @@ export const createCustomer = catchAsync(async (req: Request, res: Response) => 
 });
 
 export const addUdharTransaction = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const { customerId, items, description, paidAmount = 0, transactionDate, takenBy } = req.body;
   
   let totalAmount = 0;
@@ -201,6 +254,7 @@ export const payUdhar = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const paySpecificTransaction = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const { id } = req.params;
 
   const transaction = await prisma.udharTransaction.findUnique({
@@ -243,6 +297,7 @@ export const paySpecificTransaction = catchAsync(async (req: Request, res: Respo
 });
 
 export const revertTransaction = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const { transactionId } = req.params;
 
   const transaction = await prisma.udharTransaction.findUnique({
@@ -288,6 +343,7 @@ export const revertTransaction = catchAsync(async (req: Request, res: Response) 
 });
 
 export const updateUdharItemPrice = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const { itemId } = req.params;
   const { totalPrice, quantity, itemName, takenBy } = req.body;
 

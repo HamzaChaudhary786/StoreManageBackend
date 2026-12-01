@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
+import { ensureScannerSchema } from '../lib/ensureScannerSchema';
 import { catchAsync } from '../utils/catchAsync';
 import ExcelJS from 'exceljs';
 
@@ -23,6 +24,7 @@ const calcSaleProfit = (items: OrderItem[]) =>
   }, 0);
 
 export const getDashboardStats = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const todayStart = new Date();
   todayStart.setHours(0, 0, 0, 0);
 
@@ -95,6 +97,7 @@ export const getDashboardStats = catchAsync(async (req: Request, res: Response) 
 });
 
 export const getSalesReportData = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const { startDate, endDate } = req.query;
 
   // Use provided boundaries strictly, or fallback to server "today"
@@ -157,6 +160,7 @@ export const getSalesReportData = catchAsync(async (req: Request, res: Response)
 });
 
 export const exportSalesReport = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const { period, startDate, endDate, format = 'xlsx' } = req.query;
   let start = new Date();
   let end = new Date();

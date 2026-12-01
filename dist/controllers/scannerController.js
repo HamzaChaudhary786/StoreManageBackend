@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.commitScannedEntries = exports.analyzeUdharBook = exports.getScannerStatus = void 0;
 const crypto_1 = __importDefault(require("crypto"));
 const prisma_1 = require("../lib/prisma");
+const ensureScannerSchema_1 = require("../lib/ensureScannerSchema");
 const catchAsync_1 = require("../utils/catchAsync");
 const udharScannerService_1 = require("../services/udharScannerService");
 exports.getScannerStatus = (0, catchAsync_1.catchAsync)(async (_req, res) => {
@@ -17,6 +18,7 @@ exports.getScannerStatus = (0, catchAsync_1.catchAsync)(async (_req, res) => {
     });
 });
 exports.analyzeUdharBook = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
     const images = [];
     // Support multipart file uploads (via multer memoryStorage)
     const files = req.files;
@@ -72,6 +74,7 @@ function parseTransactionDate(dateStr) {
     return new Date();
 }
 exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
     const { entries, deductStock = false } = req.body;
     if (!Array.isArray(entries) || entries.length === 0) {
         res.status(400);

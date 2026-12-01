@@ -2,12 +2,14 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.revertCashSale = exports.getSalesHistory = exports.createSale = void 0;
 const prisma_1 = require("../lib/prisma");
+const ensureScannerSchema_1 = require("../lib/ensureScannerSchema");
 const catchAsync_1 = require("../utils/catchAsync");
 /**
  * Historical Order Controller (Refactored for Udhar Transactions)
  * This controller now manages Udhar sales for customers.
  */
 exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
     const { customerId, items, description, isUdhar } = req.body; // isUdhar: boolean
     if (!items || items.length === 0) {
         res.status(400);
@@ -102,6 +104,7 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
     res.status(201).json(transaction);
 });
 exports.getSalesHistory = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
     const transactions = await prisma_1.prisma.udharTransaction.findMany({
         include: {
             customer: { select: { name: true, phone: true } },

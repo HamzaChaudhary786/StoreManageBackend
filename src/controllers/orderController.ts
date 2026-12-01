@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
+import { ensureScannerSchema } from '../lib/ensureScannerSchema';
 import { catchAsync } from '../utils/catchAsync';
 
 /**
@@ -8,6 +9,7 @@ import { catchAsync } from '../utils/catchAsync';
  */
 
 export const createSale = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const { customerId, items, description, isUdhar } = req.body; // isUdhar: boolean
   
   if (!items || items.length === 0) {
@@ -113,6 +115,7 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const getSalesHistory = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const transactions = await prisma.udharTransaction.findMany({
     include: {
       customer: { select: { name: true, phone: true } },

@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getInventoryValue = exports.createNotification = exports.markAsRead = exports.getNotifications = exports.exportSalesReport = exports.getSalesReportData = exports.getDashboardStats = void 0;
 const prisma_1 = require("../lib/prisma");
+const ensureScannerSchema_1 = require("../lib/ensureScannerSchema");
 const catchAsync_1 = require("../utils/catchAsync");
 const exceljs_1 = __importDefault(require("exceljs"));
 const calcSaleProfit = (items) => items.reduce((sum, i) => {
@@ -14,6 +15,7 @@ const calcSaleProfit = (items) => items.reduce((sum, i) => {
     return sum + (i.priceAtTime - cost) * i.quantity;
 }, 0);
 exports.getDashboardStats = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
     const [totalProducts, outOfStock, lowStock, totalUdhar, products, todayCashOrders, todayUdharSales, recentUdharTx, recentCashOrders] = await Promise.all([
@@ -66,6 +68,7 @@ exports.getDashboardStats = (0, catchAsync_1.catchAsync)(async (req, res) => {
     });
 });
 exports.getSalesReportData = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
     const { startDate, endDate } = req.query;
     // Use provided boundaries strictly, or fallback to server "today"
     const start = startDate ? new Date(startDate) : new Date();
@@ -124,6 +127,7 @@ exports.getSalesReportData = (0, catchAsync_1.catchAsync)(async (req, res) => {
     res.json(allSales);
 });
 exports.exportSalesReport = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
     const { period, startDate, endDate, format = 'xlsx' } = req.query;
     let start = new Date();
     let end = new Date();
