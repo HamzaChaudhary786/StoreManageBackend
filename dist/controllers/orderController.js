@@ -16,9 +16,20 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
         throw new Error('No items in sale');
     }
     let totalAmount = 0;
-    for (const item of items) {
-        totalAmount += item.quantity * item.priceAtTime;
-    }
+    const normalizedItems = items.map((item) => {
+        const qty = Number(item.quantity);
+        const price = Number(item.priceAtTime ?? item.unitPrice ?? item.price);
+        if (!item.productId || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
+            res.status(400);
+            throw new Error('Each sale item must include valid productId, quantity (> 0), and priceAtTime (>= 0)');
+        }
+        totalAmount += qty * price;
+        return {
+            ...item,
+            quantity: qty,
+            priceAtTime: price,
+        };
+    });
     const transaction = await prisma_1.prisma.$transaction(async (tx) => {
         let sale;
         if (isUdhar) {
@@ -31,7 +42,7 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
                     description: description || 'POS Udhar Sale',
                     source: 'POS',
                     items: {
-                        create: items.map((i) => ({
+                        create: normalizedItems.map((i) => ({
                             productId: i.productId,
                             quantity: i.quantity,
                             priceAtTime: i.priceAtTime,
@@ -52,7 +63,7 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
                 data: {
                     totalAmount,
                     items: {
-                        create: items.map((i) => ({
+                        create: normalizedItems.map((i) => ({
                             productId: i.productId,
                             quantity: i.quantity,
                             priceAtTime: i.priceAtTime
@@ -62,12 +73,12 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
             });
         }
         // 3. Batch Validate & Update Product Stocks + Log
-        const productIds = items.map((i) => i.productId);
+        const productIds = normalizedItems.map((i) => i.productId);
         const existingProducts = await tx.product.findMany({
             where: { id: { in: productIds } }
         });
         const productMap = new Map(existingProducts.map((p) => [p.id, p]));
-        for (const item of items) {
+        for (const item of normalizedItems) {
             const product = productMap.get(item.productId);
             if (!product)
                 throw new Error(`Product not found: ${item.productId}`);

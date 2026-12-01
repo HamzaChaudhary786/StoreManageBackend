@@ -214,14 +214,31 @@ exports.bulkImportProducts = (0, catchAsync_1.catchAsync)(async (req, res) => {
         res.status(400);
         throw new Error('Products must be an array');
     }
-    const createdProducts = await prisma_1.prisma.$transaction(products.map((p) => prisma_1.prisma.product.create({
-        data: {
-            name: p.name, sku: p.sku, description: p.description,
-            buyPrice: parseFloat(p.buyPrice), salePrice: parseFloat(p.salePrice),
-            stock: parseFloat(p.stock) || 0, categoryId: p.categoryId,
-            unit: p.unit || 'pcs', piecesPerUnit: parseInt(p.piecesPerUnit) || 1,
+    const createdProducts = await prisma_1.prisma.$transaction(async (tx) => {
+        let defaultCat = await tx.category.findFirst({ where: { name: { equals: 'General', mode: 'insensitive' } } });
+        const ensureDefaultCatId = async () => {
+            if (!defaultCat) {
+                defaultCat = await tx.category.create({ data: { name: 'General' } });
+            }
+            return defaultCat.id;
+        };
+        const created = [];
+        for (const p of products) {
+            const catId = p.categoryId || await ensureDefaultCatId();
+            const buyPrice = Number.isFinite(parseFloat(p.buyPrice)) ? parseFloat(p.buyPrice) : 0;
+            const salePrice = Number.isFinite(parseFloat(p.salePrice)) ? parseFloat(p.salePrice) : 0;
+            const stock = Number.isFinite(parseFloat(p.stock)) ? parseFloat(p.stock) : 0;
+            created.push(await tx.product.create({
+                data: {
+                    name: p.name, sku: p.sku || null, description: p.description || '',
+                    buyPrice, salePrice,
+                    stock, categoryId: catId,
+                    unit: p.unit || 'pcs', piecesPerUnit: parseInt(p.piecesPerUnit) || 1,
+                }
+            }));
         }
-    })));
+        return created;
+    });
     res.status(201).json({ message: `${createdProducts.length} products imported`, count: createdProducts.length });
 });
 exports.switchCategory = (0, catchAsync_1.catchAsync)(async (req, res) => {
@@ -266,27 +283,45 @@ exports.bulkCSVUpload = (0, catchAsync_1.catchAsync)(async (req, res) => {
     const createdCount = await prisma_1.prisma.$transaction(async (tx) => {
         // Fetch categories inside transaction to ensure we have the latest
         const allCategories = await tx.category.findMany();
-        const catMap = new Map(allCategories.map((c) => [c.name.toLowerCase(), c.id]));
+        const catMap = new Map(allCategories.map((c) => [String(c.name).toLowerCase(), String(c.id)]));
+        let fallbackCategoryId = catMap.get('general') || null;
         let count = 0;
         for (const row of results) {
             // Basic validation and mapping
-            const name = row.Name || row.name || row['Product Name'];
-            const sku = row.SKU || row.sku;
-            const buyPrice = parseFloat(row.BuyPrice || row.buy_price || row['Buy Price'] || 0);
-            const salePrice = parseFloat(row.SalePrice || row.sale_price || row['Sale Price'] || 0);
-            const stock = parseFloat(row.Stock || row.stock || 0);
-            const categoryName = row.Category || row.category;
-            const unit = row.Unit || row.unit || 'pcs';
+            const rawName = row.Name || row.name || row['Product Name'];
+            const name = typeof rawName === 'string' ? rawName.trim() : String(rawName || '').trim();
+            const rawSku = row.SKU || row.sku;
+            const sku = rawSku !== undefined && rawSku !== null ? String(rawSku).trim() : '';
+            const rawBuy = parseFloat(row.BuyPrice || row.buy_price || row['Buy Price'] || 0);
+            const buyPrice = Number.isFinite(rawBuy) ? rawBuy : 0;
+            const rawSale = parseFloat(row.SalePrice || row.sale_price || row['Sale Price'] || 0);
+            const salePrice = Number.isFinite(rawSale) ? rawSale : 0;
+            const rawStock = parseFloat(row.Stock || row.stock || 0);
+            const stock = Number.isFinite(rawStock) ? rawStock : 0;
+            const rawCategoryName = row.Category || row.category;
+            const categoryName = typeof rawCategoryName === 'string' ? rawCategoryName.trim() : '';
+            const unit = (row.Unit || row.unit || 'pcs').toString().trim() || 'pcs';
             const rawPieces = row.PiecesPerUnit || row.pieces_per_unit || row['Pieces Per Unit'];
             const piecesPerUnit = parseInt(rawPieces) || 1;
+            const rawMinStock = parseFloat(row.MinStock || row.min_stock);
+            const minStockLevel = Number.isFinite(rawMinStock) ? rawMinStock : 5;
             if (!name)
                 continue;
-            let categoryId = categoryName ? catMap.get(categoryName.toLowerCase()) : null;
+            let categoryId = categoryName ? catMap.get(categoryName.toLowerCase()) || null : null;
             // Auto-create category if it doesn't exist
             if (categoryName && !categoryId) {
                 const newCat = await tx.category.create({ data: { name: categoryName } });
-                categoryId = newCat.id;
+                categoryId = String(newCat.id);
                 catMap.set(categoryName.toLowerCase(), categoryId);
+            }
+            // Fall back to General category when CSV omits a Category column so FK constraint never fails
+            if (!categoryId) {
+                if (!fallbackCategoryId) {
+                    const genCat = await tx.category.create({ data: { name: 'General' } });
+                    fallbackCategoryId = String(genCat.id);
+                    catMap.set('general', fallbackCategoryId);
+                }
+                categoryId = fallbackCategoryId;
             }
             const productData = {
                 name,
@@ -295,10 +330,10 @@ exports.bulkCSVUpload = (0, catchAsync_1.catchAsync)(async (req, res) => {
                 buyPrice,
                 salePrice,
                 stock,
-                categoryId: categoryId || '',
+                categoryId: categoryId,
                 unit,
                 piecesPerUnit,
-                minStockLevel: parseFloat(row.MinStock || row.min_stock) || 5,
+                minStockLevel,
             };
             let product;
             let existingProduct = null;
