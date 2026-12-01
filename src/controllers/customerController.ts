@@ -63,10 +63,22 @@ export const getCustomerById = catchAsync(async (req: Request, res: Response) =>
         where: { id: req.params.id as string },
         include: {
           udharTransactions: {
-            include: { items: { include: { product: true } } },
+            include: {
+              items: { include: { product: true } },
+              photo: { select: { id: true, pageLabel: true, createdAt: true } }
+            },
             orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }]
           },
-          paymentLogs: { orderBy: { createdAt: 'desc' } }
+          paymentLogs: { orderBy: { createdAt: 'desc' } },
+          khataPhotos: {
+            select: {
+              id: true,
+              pageLabel: true,
+              createdAt: true,
+              _count: { select: { transactions: true } }
+            },
+            orderBy: { createdAt: 'desc' }
+          }
         }
       });
     } catch (err: any) {
@@ -239,14 +251,19 @@ export const addUdharTransaction = catchAsync(async (req: Request, res: Response
 
 export const payUdhar = catchAsync(async (req: Request, res: Response) => {
   const { customerId, amount, note } = req.body;
+  const parsedAmount = parseFloat(amount);
+  if (!customerId || Number.isNaN(parsedAmount) || parsedAmount <= 0) {
+    res.status(400);
+    throw new Error('Customer ID and valid payment amount greater than 0 are required');
+  }
 
   await prisma.$transaction(async (tx: any) => {
     // Decrement balance
-    await tx.customer.update({ where: { id: customerId }, data: { currentBalance: { decrement: parseFloat(amount) } } });
+    await tx.customer.update({ where: { id: customerId }, data: { currentBalance: { decrement: parsedAmount } } });
 
     // ✅ Log the payment with amount, date, and optional note
     await tx.paymentLog.create({
-      data: { customerId, amount: parseFloat(amount), note: note || '' }
+      data: { customerId, amount: parsedAmount, note: note || '' }
     });
   });
 
@@ -425,6 +442,7 @@ export const updateUdharItemPrice = catchAsync(async (req: Request, res: Respons
 });
 
 export const updateUdharTransactionMeta = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
   const { transactionId } = req.params;
   const { transactionDate, takenBy, description } = req.body;
 
@@ -479,10 +497,47 @@ export const deleteCustomer = catchAsync(async (req: Request, res: Response) => 
     await tx.udharItem.deleteMany({ where: { udharTransaction: { customerId: id as string } } });
     await tx.udharTransaction.deleteMany({ where: { customerId: id as string } });
     await tx.paymentLog.deleteMany({ where: { customerId: id as string } });
+    await tx.customerKhataPhoto.deleteMany({ where: { customerId: id as string } }).catch(() => {});
     await tx.customer.delete({ where: { id: id as string } });
   });
 
   res.status(204).json({ status: 'success' });
+});
+
+export const getCustomerKhataPhotos = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
+  const customerId = req.params.id as string;
+
+  const photos = await prisma.customerKhataPhoto.findMany({
+    where: { customerId },
+    select: {
+      id: true,
+      customerId: true,
+      imageData: true,
+      mimeType: true,
+      pageLabel: true,
+      rawTranscript: true,
+      createdAt: true,
+      _count: { select: { transactions: true } }
+    },
+    orderBy: { createdAt: 'desc' }
+  });
+
+  res.json(photos);
+});
+
+export const deleteCustomerKhataPhoto = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
+  const photoId = req.params.photoId as string;
+
+  const existing = await prisma.customerKhataPhoto.findUnique({ where: { id: photoId } });
+  if (!existing) {
+    res.status(404);
+    throw new Error('Khata photo not found');
+  }
+
+  await prisma.customerKhataPhoto.delete({ where: { id: photoId } });
+  res.json({ message: 'Khata photo deleted' });
 });
 export const updateCustomer = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;

@@ -2,6 +2,14 @@ import { Request, Response } from 'express';
 import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
 import { ensureScannerSchema } from '../lib/ensureScannerSchema';
+import {
+  cleanBase64Data,
+  computeImageHash,
+  buildContentSignature,
+  extractItemKeys,
+  computeItemOverlap,
+  normalizeTextForDedupe,
+} from '../lib/khataDedupe';
 import { catchAsync } from '../utils/catchAsync';
 import { analyzeUdharImages, ScannedImageInput } from '../services/udharScannerService';
 
@@ -85,7 +93,7 @@ function parseTransactionDate(dateStr: string | undefined): Date {
 
 export const commitScannedEntries = catchAsync(async (req: Request, res: Response) => {
   await ensureScannerSchema();
-  const { entries, deductStock = false } = req.body;
+  const { entries, deductStock = false, scannedImages = [] } = req.body;
 
   if (!Array.isArray(entries) || entries.length === 0) {
     res.status(400);
@@ -98,15 +106,35 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
     throw new Error('Please select at least one entry to save.');
   }
 
+  // Index uploaded scanned images by imageIndex for saving into CustomerKhataPhoto
+  const imageInputMap = new Map<number, { base64: string; mimeType: string; imageHash: string }>();
+  if (Array.isArray(scannedImages)) {
+    for (const img of scannedImages) {
+      if (img && typeof img.base64 === 'string' && img.base64.trim().length > 0) {
+        const idx = typeof img.imageIndex === 'number' ? img.imageIndex : 0;
+        const clean = cleanBase64Data(img.base64);
+        const mimeType = typeof img.mimeType === 'string' && img.mimeType ? img.mimeType : 'image/jpeg';
+        imageInputMap.set(idx, {
+          base64: clean,
+          mimeType,
+          imageHash: computeImageHash(clean),
+        });
+      }
+    }
+  }
+
   const summary = await prisma.$transaction(
     async (tx: any) => {
-      // Cache newly created customers within this batch by normalized name so duplicate rows share one account
       const batchCustomerMap = new Map<string, string>();
       const createdCustomerIds: string[] = [];
       const touchedCustomerIds = new Set<string>();
+      const savedPhotoCache = new Map<string, string>(); // `${customerId}|${imageIndex}` -> photoId
       let createdTransactions = 0;
       let createdPayments = 0;
       let missingPriceItemsCount = 0;
+      let savedPhotosCount = 0;
+      let reusedExistingPhotosCount = 0;
+      let skippedDuplicateEntriesCount = 0;
 
       const resolveCustomerId = async (entry: any): Promise<string> => {
         if (entry.matchedCustomerId) {
@@ -121,7 +149,6 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
           return batchCustomerMap.get(nameKey)!;
         }
 
-        // Check if phone already exists in DB
         const rawPhone = String(entry.customerPhone || '').trim();
         if (rawPhone) {
           const byPhone = await tx.customer.findUnique({ where: { phone: rawPhone } });
@@ -131,7 +158,6 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
           }
         }
 
-        // Check exact case-insensitive name match before creating
         const byName = await tx.customer.findFirst({
           where: { name: { equals: rawName, mode: 'insensitive' } },
         });
@@ -140,7 +166,6 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
           return byName.id;
         }
 
-        // Create new customer (with safe unique placeholder phone if omitted on manual book)
         const finalPhone = rawPhone || `NO-PHONE-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
         const created = await tx.customer.create({
           data: {
@@ -154,10 +179,149 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
         return created.id;
       };
 
+      // Pre-resolve customer IDs for all active entries so we can compute per-(customerId, imageIndex) photo signatures
+      const resolvedEntries: Array<{ entry: any; customerId: string; imageIndex: number }> = [];
       for (const entry of activeEntries) {
         const customerId = await resolveCustomerId(entry);
+        const imageIndex = typeof entry.imageIndex === 'number' ? entry.imageIndex : 0;
+        resolvedEntries.push({ entry, customerId, imageIndex });
+      }
+
+      // Helper to check if an entry already exists in DB (last-line idempotency defense against double upload/click)
+      const isAlreadySavedInDb = async (customerId: string, entry: any, txDate: Date): Promise<boolean> => {
+        const dayStart = new Date(txDate);
+        dayStart.setUTCHours(0, 0, 0, 0);
+        const dayEnd = new Date(txDate);
+        dayEnd.setUTCHours(23, 59, 59, 999);
+
+        if (entry.entryType === 'PAYMENT') {
+          const amt = Number(entry.paymentAmount) || 0;
+          if (amt <= 0) return false;
+          const existingPay = await tx.paymentLog.findFirst({
+            where: {
+              customerId,
+              createdAt: { gte: dayStart, lte: dayEnd },
+              amount: { gte: amt - 0.01, lte: amt + 0.01 },
+            },
+          });
+          return Boolean(existingPay);
+        }
+
+        const rawItems: any[] = Array.isArray(entry.items) ? entry.items : [];
+        const entryKeys = extractItemKeys(
+          rawItems.map((i) => ({
+            itemName: i.itemName,
+            productName: i.matchedProductName,
+            quantity: Number(i.quantity) || 1,
+            rawText: i.rawText,
+          }))
+        );
+        if (entryKeys.length === 0) return false;
+
+        const existingTxs = await tx.udharTransaction.findMany({
+          where: {
+            customerId,
+            transactionDate: { gte: dayStart, lte: dayEnd },
+          },
+          include: {
+            items: {
+              select: {
+                itemName: true,
+                quantity: true,
+                rawText: true,
+                product: { select: { name: true } },
+              },
+            },
+          },
+        });
+
+        const entryTakenKey = normalizeTextForDedupe(entry.takenBy || '');
+        for (const existing of existingTxs) {
+          const dbKeys = extractItemKeys(
+            (existing.items || []).map((i: any) => ({
+              itemName: i.itemName,
+              productName: i.product?.name || null,
+              quantity: i.quantity,
+              rawText: i.rawText,
+            }))
+          );
+          const overlap = computeItemOverlap(entryKeys, dbKeys);
+          const txTakenKey = normalizeTextForDedupe(existing.takenBy || '');
+          if (overlap >= 0.85 && (!entryTakenKey || !txTakenKey || entryTakenKey === txTakenKey)) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      // Group entries by (customerId, imageIndex) to compute contentSignature & save at most ONE photo per customer+image
+      const groupEntriesMap = new Map<string, any[]>();
+      for (const item of resolvedEntries) {
+        const key = `${item.customerId}|${item.imageIndex}`;
+        const arr = groupEntriesMap.get(key) || [];
+        arr.push(item.entry);
+        groupEntriesMap.set(key, arr);
+      }
+
+      const ensurePhotoForGroup = async (customerId: string, imageIndex: number): Promise<string | null> => {
+        const cacheKey = `${customerId}|${imageIndex}`;
+        if (savedPhotoCache.has(cacheKey)) {
+          return savedPhotoCache.get(cacheKey)!;
+        }
+
+        const imgObj = imageInputMap.get(imageIndex);
+        if (!imgObj) return null;
+
+        const groupEntries = groupEntriesMap.get(cacheKey) || [];
+        const contentSignature = buildContentSignature(groupEntries);
+
+        // Deduplicate: check if this customer already has the exact imageHash OR identical contentSignature
+        const existingPhoto = await tx.customerKhataPhoto.findFirst({
+          where: {
+            customerId,
+            OR: [{ imageHash: imgObj.imageHash }, { contentSignature }],
+          },
+        });
+
+        if (existingPhoto) {
+          savedPhotoCache.set(cacheKey, existingPhoto.id);
+          reusedExistingPhotosCount++;
+          return existingPhoto.id;
+        }
+
+        const rawTranscript = groupEntries
+          .map((e: any) => e.rawLineText)
+          .filter(Boolean)
+          .join('\n')
+          .slice(0, 4000);
+
+        const createdPhoto = await tx.customerKhataPhoto.create({
+          data: {
+            customerId,
+            imageData: `data:${imgObj.mimeType};base64,${imgObj.base64}`,
+            mimeType: imgObj.mimeType,
+            imageHash: imgObj.imageHash,
+            contentSignature,
+            pageLabel: `Scanned Page ${imageIndex + 1}`,
+            rawTranscript: rawTranscript || null,
+          },
+        });
+        savedPhotoCache.set(cacheKey, createdPhoto.id);
+        savedPhotosCount++;
+        return createdPhoto.id;
+      };
+
+      for (const { entry, customerId, imageIndex } of resolvedEntries) {
         touchedCustomerIds.add(customerId);
         const txDate = parseTransactionDate(entry.date);
+
+        // If entry wasn't explicitly forced by user and an identical entry already exists in DB, skip duplicate silently
+        if (!entry.allowDuplicate && (await isAlreadySavedInDb(customerId, entry, txDate))) {
+          skippedDuplicateEntriesCount++;
+          continue;
+        }
+
+        const photoId = await ensurePhotoForGroup(customerId, imageIndex);
 
         if (entry.entryType === 'PAYMENT') {
           const amount = Number(entry.paymentAmount) || 0;
@@ -181,7 +345,6 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
           continue;
         }
 
-        // UDHAR entry
         const rawItems: any[] = Array.isArray(entry.items) ? entry.items : [];
         if (rawItems.length === 0) continue;
 
@@ -221,7 +384,6 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
         const hasMissingPrice = preparedItems.some((item) => item.isPriceMissing);
         const takenBy = entry.takenBy ? String(entry.takenBy).trim() : null;
 
-        // Validate & deduct stock only if user explicitly enabled deductStock
         let actuallyDeducted = false;
         const linkedItems = preparedItems.filter((i) => i.productId);
         if (deductStock && linkedItems.length > 0) {
@@ -252,6 +414,7 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
             hasMissingPrice,
             stockDeducted: actuallyDeducted,
             scanRawText: entry.rawLineText ? String(entry.rawLineText).trim() : null,
+            photoId,
             items: {
               create: preparedItems,
             },
@@ -312,6 +475,9 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
         createdCustomerIds,
         touchedCustomerIds: Array.from(touchedCustomerIds),
         missingPriceItemsCount,
+        savedPhotosCount,
+        reusedExistingPhotosCount,
+        skippedDuplicateEntriesCount,
       };
     },
     { timeout: 30000, maxWait: 10000 }

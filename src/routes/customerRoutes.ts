@@ -11,7 +11,9 @@ import {
   deleteCustomer,
   updateCustomer,
   updateUdharItemPrice,
-  updateUdharTransactionMeta
+  updateUdharTransactionMeta,
+  getCustomerKhataPhotos,
+  deleteCustomerKhataPhoto
 } from '../controllers/customerController';
 import {
   getScannerStatus,
@@ -46,12 +48,15 @@ router.post('/transaction', addUdharTransaction);
 router.patch('/transaction/:transactionId', updateUdharTransactionMeta);
 router.delete('/transaction/:transactionId', revertTransaction);
 router.patch('/transaction-item/:itemId/price', updateUdharItemPrice);
+router.delete('/khata-photos/:photoId', deleteCustomerKhataPhoto);
 router.post('/pay', payUdhar);
 router.post('/pay-transaction/:id', paySpecificTransaction);
 
 router.route('/')
   .get(getCustomers)
   .post(createCustomer);
+
+router.get('/:id/khata-photos', getCustomerKhataPhotos);
 
 router.route('/:id')
   .get(getCustomerById)

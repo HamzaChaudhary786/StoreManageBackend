@@ -1,5 +1,14 @@
 import axios from 'axios';
 import { prisma } from '../lib/prisma';
+import {
+  cleanBase64Data,
+  computeImageHash,
+  extractItemKeys,
+  computeItemOverlap,
+  buildEntryFingerprint,
+  buildContentSignature,
+  normalizeTextForDedupe,
+} from '../lib/khataDedupe';
 
 export interface ScannedImageInput {
   base64: string;
@@ -67,6 +76,18 @@ export interface ScanSummaryLine {
   imageIndex: number;
 }
 
+export interface ImageAnalysisStatus {
+  imageIndex: number;
+  imageHash: string;
+  isDuplicateInBatch: boolean;
+  isExactDuplicatePhoto: boolean;
+  isContentDuplicatePhoto: boolean;
+  existingPhotoId: string | null;
+  existingCustomerName: string | null;
+  existingUploadedAt: string | null;
+  duplicateReason: string | null;
+}
+
 export interface AnalyzeResult {
   provider: string;
   model: string;
@@ -78,6 +99,7 @@ export interface AnalyzeResult {
     matchedCustomerId: string | null;
     phone: string;
   } | null;
+  imageAnalyses: ImageAnalysisStatus[];
   summaryLines: ScanSummaryLine[];
   entries: ProcessedScanEntry[];
   stats: {
@@ -87,6 +109,7 @@ export interface AnalyzeResult {
     missingPriceItems: number;
     struckThroughEntries: number;
     duplicateWarnings: number;
+    duplicatePhotosCount: number;
     newCustomersCount: number;
     totalKnownUdharAmount: number;
     totalPaymentAmount: number;
@@ -662,10 +685,119 @@ export async function analyzeUdharImages(
     ? customers.find((c) => c.id === options.targetCustomerId) || null
     : null;
 
+  // Compute SHA-256 hashes & deduplicate identical photos inside the same batch
+  const imageHashes = images.map((img) => computeImageHash(img.base64));
+  const seenHashesInBatch = new Map<string, number>();
+
+  let existingPhotosByHash: any[] = [];
+  try {
+    existingPhotosByHash = await prisma.customerKhataPhoto.findMany({
+      where: { imageHash: { in: Array.from(new Set(imageHashes)) } },
+      select: {
+        id: true,
+        customerId: true,
+        imageHash: true,
+        contentSignature: true,
+        createdAt: true,
+        customer: { select: { name: true } },
+        _count: { select: { transactions: true } },
+      },
+    });
+  } catch {
+    existingPhotosByHash = [];
+  }
+
+  const imageAnalyses: ImageAnalysisStatus[] = images.map((_img, idx) => {
+    const hash = imageHashes[idx]!;
+    const firstIdx = seenHashesInBatch.get(hash);
+    if (firstIdx !== undefined) {
+      return {
+        imageIndex: idx,
+        imageHash: hash,
+        isDuplicateInBatch: true,
+        isExactDuplicatePhoto: true,
+        isContentDuplicatePhoto: false,
+        existingPhotoId: null,
+        existingCustomerName: null,
+        existingUploadedAt: null,
+        duplicateReason: `Same photo as Page ${firstIdx + 1} in this upload — skipped automatically`,
+      };
+    }
+    seenHashesInBatch.set(hash, idx);
+
+    // If locked onto a target customer, check immediately whether this exact photo already exists with saved entries
+    if (targetCustomer) {
+      const exactForTarget = existingPhotosByHash.find(
+        (p) => p.imageHash === hash && p.customerId === targetCustomer.id && (p._count?.transactions || 0) > 0
+      );
+      if (exactForTarget) {
+        return {
+          imageIndex: idx,
+          imageHash: hash,
+          isDuplicateInBatch: false,
+          isExactDuplicatePhoto: true,
+          isContentDuplicatePhoto: false,
+          existingPhotoId: exactForTarget.id,
+          existingCustomerName: targetCustomer.name,
+          existingUploadedAt: exactForTarget.createdAt.toISOString(),
+          duplicateReason: `This exact photo was already uploaded to ${targetCustomer.name}'s Khata on ${exactForTarget.createdAt.toISOString().slice(0, 10)}.`,
+        };
+      }
+    }
+
+    return {
+      imageIndex: idx,
+      imageHash: hash,
+      isDuplicateInBatch: false,
+      isExactDuplicatePhoto: false,
+      isContentDuplicatePhoto: false,
+      existingPhotoId: null,
+      existingCustomerName: null,
+      existingUploadedAt: null,
+      duplicateReason: null,
+    };
+  });
+
+  const imagesToScanIndices = imageAnalyses
+    .filter((a) => !a.isDuplicateInBatch && !(targetCustomer && a.isExactDuplicatePhoto))
+    .map((a) => a.imageIndex);
+
+  if (imagesToScanIndices.length === 0) {
+    return {
+      provider: 'gemini',
+      model: DEFAULT_MODELS[0] || 'gemini-3.8-flash',
+      detectedLanguages: [],
+      pageType: targetCustomer ? 'SINGLE_CUSTOMER' : 'MIXED',
+      pageHeaderCustomer: targetCustomer
+        ? {
+            customerName: targetCustomer.name,
+            customerNameRoman: targetCustomer.name,
+            matchedCustomerId: targetCustomer.id,
+            phone: targetCustomer.phone,
+          }
+        : null,
+      imageAnalyses,
+      summaryLines: [],
+      entries: [],
+      stats: {
+        totalEntries: 0,
+        udharEntries: 0,
+        paymentEntries: 0,
+        missingPriceItems: 0,
+        struckThroughEntries: 0,
+        duplicateWarnings: imageAnalyses.filter((a) => a.isExactDuplicatePhoto).length,
+        duplicatePhotosCount: imageAnalyses.filter((a) => a.isExactDuplicatePhoto || a.isDuplicateInBatch).length,
+        newCustomersCount: 0,
+        totalKnownUdharAmount: 0,
+        totalPaymentAmount: 0,
+      },
+    };
+  }
+
   const prompt = buildPrompt({
     todayIso,
     defaultDateIso: defaultDateParsed.iso,
-    imageCount: images.length,
+    imageCount: imagesToScanIndices.length,
     languageHint: options.languageHint || 'auto',
     targetCustomer,
     customers,
@@ -673,16 +805,17 @@ export async function analyzeUdharImages(
   });
 
   const parts: any[] = [{ text: prompt }];
-  images.forEach((img, idx) => {
-    const cleanBase64 = img.base64.replace(/^data:[^;]+;base64,/, '');
-    parts.push({ text: `--- IMAGE ${idx} (imageIndex = ${idx}) ---` });
+  for (const originalIdx of imagesToScanIndices) {
+    const img = images[originalIdx]!;
+    const cleanBase64 = cleanBase64Data(img.base64);
+    parts.push({ text: `--- IMAGE (use imageIndex = ${originalIdx}) ---` });
     parts.push({
       inline_data: {
         mime_type: img.mimeType || 'image/jpeg',
         data: cleanBase64,
       },
     });
-  });
+  }
 
   const requestBody = {
     contents: [{ parts }],
@@ -785,25 +918,51 @@ export async function analyzeUdharImages(
     };
   }
 
-  // Fetch recent transactions & payments for duplicate checking
-  const [recentTransactions, recentPayments] = await Promise.all([
+  // Fetch recent transactions, payments, and saved Khata photos for intelligent deduplication
+  const [recentTransactions, recentPayments, existingSavedPhotos] = await Promise.all([
     prisma.udharTransaction.findMany({
       select: {
         id: true,
         customerId: true,
         totalAmount: true,
         transactionDate: true,
-        items: { select: { itemName: true, product: { select: { name: true } } } },
+        takenBy: true,
+        scanRawText: true,
+        items: {
+          select: {
+            itemName: true,
+            quantity: true,
+            totalPrice: true,
+            isPriceMissing: true,
+            rawText: true,
+            product: { select: { name: true } },
+          },
+        },
       },
       orderBy: { transactionDate: 'desc' },
-      take: 400,
+      take: 600,
     }),
     prisma.paymentLog.findMany({
       select: { id: true, customerId: true, amount: true, createdAt: true },
       orderBy: { createdAt: 'desc' },
-      take: 250,
+      take: 300,
     }),
+    prisma.customerKhataPhoto.findMany({
+      select: {
+        id: true,
+        customerId: true,
+        imageHash: true,
+        contentSignature: true,
+        createdAt: true,
+        customer: { select: { name: true } },
+        _count: { select: { transactions: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 300,
+    }).catch(() => []),
   ]);
+
+  const seenBatchFingerprints = new Set<string>();
 
   const entries: ProcessedScanEntry[] = rawEntries.map((entry, idx) => {
     const { iso: resolvedDate, inferred: dateWasInferred } = parseIsoDateOrFallback(
@@ -888,12 +1047,38 @@ export async function analyzeUdharImages(
         ? bundleTotal
         : processedItems.reduce((s, i) => s + (i.isPriceMissing ? 0 : i.totalPrice), 0);
 
-    // Duplicate detection
+    const imgIdx = typeof entry.imageIndex === 'number' ? entry.imageIndex : 0;
+    const imgHash = imageHashes[imgIdx] || '';
+
+    // Intelligent Duplicate Detection (DB exact photo, DB payment/transaction/item content, & in-batch repeat)
     let possibleDuplicate = false;
     let duplicateReason: string | null = null;
-    if (custMatch.customer) {
+
+    const batchKey = `${custMatch.customer?.id || normalizeTextForDedupe(entry.customerName || '')}|${buildEntryFingerprint({
+      entryType,
+      date: resolvedDate,
+      takenBy: entry.takenBy,
+      paymentAmount: Number(entry.paymentAmount) || 0,
+      bundleTotalPrice: bundleTotal,
+      items: processedItems,
+    })}`;
+
+    if (seenBatchFingerprints.has(batchKey)) {
+      possibleDuplicate = true;
+      duplicateReason = 'Repeated entry inside this scan batch';
+    } else {
+      seenBatchFingerprints.add(batchKey);
+    }
+
+    if (!possibleDuplicate && custMatch.customer) {
       const custId = custMatch.customer.id;
-      if (entryType === 'PAYMENT') {
+      const exactPhotoForCust = existingSavedPhotos.find(
+        (p) => p.customerId === custId && p.imageHash === imgHash && (p._count?.transactions || 0) > 0
+      );
+      if (exactPhotoForCust) {
+        possibleDuplicate = true;
+        duplicateReason = `Exact same photo already saved to ${custMatch.customer.name}'s Khata`;
+      } else if (entryType === 'PAYMENT') {
         const payAmt = Number(entry.paymentAmount) || 0;
         const dupPay = recentPayments.find(
           (p) =>
@@ -905,14 +1090,51 @@ export async function analyzeUdharImages(
           possibleDuplicate = true;
           duplicateReason = `Similar payment of Rs. ${payAmt} on ${resolvedDate} already exists`;
         }
-      } else if (entryKnownTotal > 0) {
+      } else {
+        const entryItemKeys = extractItemKeys(
+          processedItems.map((i) => ({
+            itemName: i.itemName,
+            productName: i.matchedProductName,
+            quantity: i.quantity,
+            rawText: i.rawText,
+          }))
+        );
+        const entryTakenKey = normalizeTextForDedupe(entry.takenBy || '');
+
         const dupTx = recentTransactions.find((t) => {
+          if (t.customerId !== custId) return false;
           const txDate = t.transactionDate.toISOString().slice(0, 10);
-          return txDate === resolvedDate && t.customerId === custId && Math.abs(t.totalAmount - entryKnownTotal) < 0.01;
+          if (txDate !== resolvedDate) return false;
+
+          const dbItemKeys = extractItemKeys(
+            (t.items || []).map((it: any) => ({
+              itemName: it.itemName,
+              productName: it.product?.name || null,
+              quantity: it.quantity,
+              rawText: it.rawText,
+            }))
+          );
+          const overlap = computeItemOverlap(entryItemKeys, dbItemKeys);
+
+          // Match if same date & high item overlap (catches missing-price items AND re-photographed pages!)
+          const txTakenKey = normalizeTextForDedupe(t.takenBy || '');
+          const sameRecipient = !entryTakenKey || !txTakenKey || entryTakenKey === txTakenKey;
+          if (overlap >= 0.75 && sameRecipient) return true;
+
+          // Match if same date + same non-zero amount + overlapping/raw text
+          if (entryKnownTotal > 0 && Math.abs(t.totalAmount - entryKnownTotal) < 0.01 && (overlap >= 0.4 || !entryItemKeys.length)) {
+            return true;
+          }
+
+          return false;
         });
+
         if (dupTx) {
           possibleDuplicate = true;
-          duplicateReason = `Same amount Rs. ${entryKnownTotal} on ${resolvedDate} already in Khata`;
+          duplicateReason =
+            entryKnownTotal > 0
+              ? `Already in Khata (${resolvedDate}, Rs. ${entryKnownTotal})`
+              : `Already in Khata (${resolvedDate}, matching items)`;
         }
       }
     }
@@ -920,7 +1142,7 @@ export async function analyzeUdharImages(
     return {
       tempId: `scan-${idx}`,
       included: !isStruck && !possibleDuplicate,
-      imageIndex: typeof entry.imageIndex === 'number' ? entry.imageIndex : 0,
+      imageIndex: imgIdx,
       entryType,
       date: resolvedDate,
       rawDateText: (entry.rawDateText || '').trim(),
@@ -944,6 +1166,54 @@ export async function analyzeUdharImages(
       items: processedItems,
     };
   });
+
+  // Update per-image duplicate status after analyzing extracted entries & contentSignature
+  for (const analysis of imageAnalyses) {
+    if (analysis.isDuplicateInBatch || analysis.isExactDuplicatePhoto) continue;
+    const imgEntries = entries.filter((e) => e.imageIndex === analysis.imageIndex && !e.isStruckThrough);
+    if (imgEntries.length === 0) continue;
+
+    // Check by matched customer groups on this image
+    const byCust = new Map<string, ProcessedScanEntry[]>();
+    for (const e of imgEntries) {
+      if (!e.matchedCustomerId) continue;
+      const arr = byCust.get(e.matchedCustomerId) || [];
+      arr.push(e);
+      byCust.set(e.matchedCustomerId, arr);
+    }
+
+    for (const [custId, custEntries] of byCust.entries()) {
+      const sig = buildContentSignature(custEntries);
+      const exactPhoto = existingSavedPhotos.find(
+        (p) => p.customerId === custId && p.imageHash === analysis.imageHash && (p._count?.transactions || 0) > 0
+      );
+      if (exactPhoto) {
+        analysis.isExactDuplicatePhoto = true;
+        analysis.existingPhotoId = exactPhoto.id;
+        analysis.existingCustomerName = exactPhoto.customer?.name || null;
+        analysis.existingUploadedAt = exactPhoto.createdAt.toISOString();
+        analysis.duplicateReason = `Exact same photo already saved to ${exactPhoto.customer?.name || 'customer'}'s Khata`;
+        break;
+      }
+
+      const contentPhoto = existingSavedPhotos.find(
+        (p) => p.customerId === custId && p.contentSignature === sig && (p._count?.transactions || 0) > 0
+      );
+      const dupRatio = custEntries.filter((e) => e.possibleDuplicate).length / custEntries.length;
+      if (contentPhoto || dupRatio >= 0.8) {
+        analysis.isContentDuplicatePhoto = true;
+        if (contentPhoto) {
+          analysis.existingPhotoId = contentPhoto.id;
+          analysis.existingCustomerName = contentPhoto.customer?.name || null;
+          analysis.existingUploadedAt = contentPhoto.createdAt.toISOString();
+        }
+        analysis.duplicateReason =
+          dupRatio >= 1
+            ? `All ${custEntries.length} entries from this photo already exist in Khata — photo & duplicates skipped`
+            : `${custEntries.filter((e) => e.possibleDuplicate).length} of ${custEntries.length} entries already exist in Khata (re-photographed page detected)`;
+      }
+    }
+  }
 
   const summaryLines: ScanSummaryLine[] = Array.isArray(parsed?.summaryLines)
     ? parsed.summaryLines.map((s: any) => ({
@@ -984,6 +1254,7 @@ export async function analyzeUdharImages(
     detectedLanguages: Array.isArray(parsed?.detectedLanguages) ? parsed.detectedLanguages : [],
     pageType: parsed?.pageType || 'MIXED',
     pageHeaderCustomer,
+    imageAnalyses,
     summaryLines,
     entries,
     stats: {
@@ -993,6 +1264,7 @@ export async function analyzeUdharImages(
       missingPriceItems,
       struckThroughEntries: entries.filter((e) => e.isStruckThrough).length,
       duplicateWarnings: entries.filter((e) => e.possibleDuplicate).length,
+      duplicatePhotosCount: imageAnalyses.filter((a) => a.isExactDuplicatePhoto || a.isContentDuplicatePhoto || a.isDuplicateInBatch).length,
       newCustomersCount: newCustomerNames.size,
       totalKnownUdharAmount,
       totalPaymentAmount,

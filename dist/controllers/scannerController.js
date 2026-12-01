@@ -7,6 +7,7 @@ exports.commitScannedEntries = exports.analyzeUdharBook = exports.getScannerStat
 const crypto_1 = __importDefault(require("crypto"));
 const prisma_1 = require("../lib/prisma");
 const ensureScannerSchema_1 = require("../lib/ensureScannerSchema");
+const khataDedupe_1 = require("../lib/khataDedupe");
 const catchAsync_1 = require("../utils/catchAsync");
 const udharScannerService_1 = require("../services/udharScannerService");
 exports.getScannerStatus = (0, catchAsync_1.catchAsync)(async (_req, res) => {
@@ -75,7 +76,7 @@ function parseTransactionDate(dateStr) {
 }
 exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => {
     await (0, ensureScannerSchema_1.ensureScannerSchema)();
-    const { entries, deductStock = false } = req.body;
+    const { entries, deductStock = false, scannedImages = [] } = req.body;
     if (!Array.isArray(entries) || entries.length === 0) {
         res.status(400);
         throw new Error('No entries provided to save.');
@@ -85,14 +86,33 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
         res.status(400);
         throw new Error('Please select at least one entry to save.');
     }
+    // Index uploaded scanned images by imageIndex for saving into CustomerKhataPhoto
+    const imageInputMap = new Map();
+    if (Array.isArray(scannedImages)) {
+        for (const img of scannedImages) {
+            if (img && typeof img.base64 === 'string' && img.base64.trim().length > 0) {
+                const idx = typeof img.imageIndex === 'number' ? img.imageIndex : 0;
+                const clean = (0, khataDedupe_1.cleanBase64Data)(img.base64);
+                const mimeType = typeof img.mimeType === 'string' && img.mimeType ? img.mimeType : 'image/jpeg';
+                imageInputMap.set(idx, {
+                    base64: clean,
+                    mimeType,
+                    imageHash: (0, khataDedupe_1.computeImageHash)(clean),
+                });
+            }
+        }
+    }
     const summary = await prisma_1.prisma.$transaction(async (tx) => {
-        // Cache newly created customers within this batch by normalized name so duplicate rows share one account
         const batchCustomerMap = new Map();
         const createdCustomerIds = [];
         const touchedCustomerIds = new Set();
+        const savedPhotoCache = new Map(); // `${customerId}|${imageIndex}` -> photoId
         let createdTransactions = 0;
         let createdPayments = 0;
         let missingPriceItemsCount = 0;
+        let savedPhotosCount = 0;
+        let reusedExistingPhotosCount = 0;
+        let skippedDuplicateEntriesCount = 0;
         const resolveCustomerId = async (entry) => {
             if (entry.matchedCustomerId) {
                 const existing = await tx.customer.findUnique({ where: { id: String(entry.matchedCustomerId) } });
@@ -104,7 +124,6 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
             if (batchCustomerMap.has(nameKey)) {
                 return batchCustomerMap.get(nameKey);
             }
-            // Check if phone already exists in DB
             const rawPhone = String(entry.customerPhone || '').trim();
             if (rawPhone) {
                 const byPhone = await tx.customer.findUnique({ where: { phone: rawPhone } });
@@ -113,7 +132,6 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
                     return byPhone.id;
                 }
             }
-            // Check exact case-insensitive name match before creating
             const byName = await tx.customer.findFirst({
                 where: { name: { equals: rawName, mode: 'insensitive' } },
             });
@@ -121,7 +139,6 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
                 batchCustomerMap.set(nameKey, byName.id);
                 return byName.id;
             }
-            // Create new customer (with safe unique placeholder phone if omitted on manual book)
             const finalPhone = rawPhone || `NO-PHONE-${crypto_1.default.randomBytes(3).toString('hex').toUpperCase()}`;
             const created = await tx.customer.create({
                 data: {
@@ -134,10 +151,132 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
             createdCustomerIds.push(created.id);
             return created.id;
         };
+        // Pre-resolve customer IDs for all active entries so we can compute per-(customerId, imageIndex) photo signatures
+        const resolvedEntries = [];
         for (const entry of activeEntries) {
             const customerId = await resolveCustomerId(entry);
+            const imageIndex = typeof entry.imageIndex === 'number' ? entry.imageIndex : 0;
+            resolvedEntries.push({ entry, customerId, imageIndex });
+        }
+        // Helper to check if an entry already exists in DB (last-line idempotency defense against double upload/click)
+        const isAlreadySavedInDb = async (customerId, entry, txDate) => {
+            const dayStart = new Date(txDate);
+            dayStart.setUTCHours(0, 0, 0, 0);
+            const dayEnd = new Date(txDate);
+            dayEnd.setUTCHours(23, 59, 59, 999);
+            if (entry.entryType === 'PAYMENT') {
+                const amt = Number(entry.paymentAmount) || 0;
+                if (amt <= 0)
+                    return false;
+                const existingPay = await tx.paymentLog.findFirst({
+                    where: {
+                        customerId,
+                        createdAt: { gte: dayStart, lte: dayEnd },
+                        amount: { gte: amt - 0.01, lte: amt + 0.01 },
+                    },
+                });
+                return Boolean(existingPay);
+            }
+            const rawItems = Array.isArray(entry.items) ? entry.items : [];
+            const entryKeys = (0, khataDedupe_1.extractItemKeys)(rawItems.map((i) => ({
+                itemName: i.itemName,
+                productName: i.matchedProductName,
+                quantity: Number(i.quantity) || 1,
+                rawText: i.rawText,
+            })));
+            if (entryKeys.length === 0)
+                return false;
+            const existingTxs = await tx.udharTransaction.findMany({
+                where: {
+                    customerId,
+                    transactionDate: { gte: dayStart, lte: dayEnd },
+                },
+                include: {
+                    items: {
+                        select: {
+                            itemName: true,
+                            quantity: true,
+                            rawText: true,
+                            product: { select: { name: true } },
+                        },
+                    },
+                },
+            });
+            const entryTakenKey = (0, khataDedupe_1.normalizeTextForDedupe)(entry.takenBy || '');
+            for (const existing of existingTxs) {
+                const dbKeys = (0, khataDedupe_1.extractItemKeys)((existing.items || []).map((i) => ({
+                    itemName: i.itemName,
+                    productName: i.product?.name || null,
+                    quantity: i.quantity,
+                    rawText: i.rawText,
+                })));
+                const overlap = (0, khataDedupe_1.computeItemOverlap)(entryKeys, dbKeys);
+                const txTakenKey = (0, khataDedupe_1.normalizeTextForDedupe)(existing.takenBy || '');
+                if (overlap >= 0.85 && (!entryTakenKey || !txTakenKey || entryTakenKey === txTakenKey)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        // Group entries by (customerId, imageIndex) to compute contentSignature & save at most ONE photo per customer+image
+        const groupEntriesMap = new Map();
+        for (const item of resolvedEntries) {
+            const key = `${item.customerId}|${item.imageIndex}`;
+            const arr = groupEntriesMap.get(key) || [];
+            arr.push(item.entry);
+            groupEntriesMap.set(key, arr);
+        }
+        const ensurePhotoForGroup = async (customerId, imageIndex) => {
+            const cacheKey = `${customerId}|${imageIndex}`;
+            if (savedPhotoCache.has(cacheKey)) {
+                return savedPhotoCache.get(cacheKey);
+            }
+            const imgObj = imageInputMap.get(imageIndex);
+            if (!imgObj)
+                return null;
+            const groupEntries = groupEntriesMap.get(cacheKey) || [];
+            const contentSignature = (0, khataDedupe_1.buildContentSignature)(groupEntries);
+            // Deduplicate: check if this customer already has the exact imageHash OR identical contentSignature
+            const existingPhoto = await tx.customerKhataPhoto.findFirst({
+                where: {
+                    customerId,
+                    OR: [{ imageHash: imgObj.imageHash }, { contentSignature }],
+                },
+            });
+            if (existingPhoto) {
+                savedPhotoCache.set(cacheKey, existingPhoto.id);
+                reusedExistingPhotosCount++;
+                return existingPhoto.id;
+            }
+            const rawTranscript = groupEntries
+                .map((e) => e.rawLineText)
+                .filter(Boolean)
+                .join('\n')
+                .slice(0, 4000);
+            const createdPhoto = await tx.customerKhataPhoto.create({
+                data: {
+                    customerId,
+                    imageData: `data:${imgObj.mimeType};base64,${imgObj.base64}`,
+                    mimeType: imgObj.mimeType,
+                    imageHash: imgObj.imageHash,
+                    contentSignature,
+                    pageLabel: `Scanned Page ${imageIndex + 1}`,
+                    rawTranscript: rawTranscript || null,
+                },
+            });
+            savedPhotoCache.set(cacheKey, createdPhoto.id);
+            savedPhotosCount++;
+            return createdPhoto.id;
+        };
+        for (const { entry, customerId, imageIndex } of resolvedEntries) {
             touchedCustomerIds.add(customerId);
             const txDate = parseTransactionDate(entry.date);
+            // If entry wasn't explicitly forced by user and an identical entry already exists in DB, skip duplicate silently
+            if (!entry.allowDuplicate && (await isAlreadySavedInDb(customerId, entry, txDate))) {
+                skippedDuplicateEntriesCount++;
+                continue;
+            }
+            const photoId = await ensurePhotoForGroup(customerId, imageIndex);
             if (entry.entryType === 'PAYMENT') {
                 const amount = Number(entry.paymentAmount) || 0;
                 if (amount <= 0)
@@ -157,7 +296,6 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
                 createdPayments++;
                 continue;
             }
-            // UDHAR entry
             const rawItems = Array.isArray(entry.items) ? entry.items : [];
             if (rawItems.length === 0)
                 continue;
@@ -190,7 +328,6 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
                 : preparedItems.reduce((sum, item) => sum + (item.totalPrice ?? 0), 0);
             const hasMissingPrice = preparedItems.some((item) => item.isPriceMissing);
             const takenBy = entry.takenBy ? String(entry.takenBy).trim() : null;
-            // Validate & deduct stock only if user explicitly enabled deductStock
             let actuallyDeducted = false;
             const linkedItems = preparedItems.filter((i) => i.productId);
             if (deductStock && linkedItems.length > 0) {
@@ -218,6 +355,7 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
                     hasMissingPrice,
                     stockDeducted: actuallyDeducted,
                     scanRawText: entry.rawLineText ? String(entry.rawLineText).trim() : null,
+                    photoId,
                     items: {
                         create: preparedItems,
                     },
@@ -272,6 +410,9 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
             createdCustomerIds,
             touchedCustomerIds: Array.from(touchedCustomerIds),
             missingPriceItemsCount,
+            savedPhotosCount,
+            reusedExistingPhotosCount,
+            skippedDuplicateEntriesCount,
         };
     }, { timeout: 30000, maxWait: 10000 });
     res.status(201).json({

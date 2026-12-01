@@ -59,6 +59,17 @@ export interface ScanSummaryLine {
     rawText: string;
     imageIndex: number;
 }
+export interface ImageAnalysisStatus {
+    imageIndex: number;
+    imageHash: string;
+    isDuplicateInBatch: boolean;
+    isExactDuplicatePhoto: boolean;
+    isContentDuplicatePhoto: boolean;
+    existingPhotoId: string | null;
+    existingCustomerName: string | null;
+    existingUploadedAt: string | null;
+    duplicateReason: string | null;
+}
 export interface AnalyzeResult {
     provider: string;
     model: string;
@@ -70,6 +81,7 @@ export interface AnalyzeResult {
         matchedCustomerId: string | null;
         phone: string;
     } | null;
+    imageAnalyses: ImageAnalysisStatus[];
     summaryLines: ScanSummaryLine[];
     entries: ProcessedScanEntry[];
     stats: {
@@ -79,6 +91,7 @@ export interface AnalyzeResult {
         missingPriceItems: number;
         struckThroughEntries: number;
         duplicateWarnings: number;
+        duplicatePhotosCount: number;
         newCustomersCount: number;
         totalKnownUdharAmount: number;
         totalPaymentAmount: number;

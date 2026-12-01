@@ -49,33 +49,52 @@ model Product {
 }
 
 model Customer {
-  id                String             @id @default(uuid())
+  id                String               @id @default(uuid())
   name              String
-  phone             String             @unique
+  phone             String               @unique
   address           String?
-  currentBalance    Float              @default(0.0)
+  currentBalance    Float                @default(0.0)
   udharTransactions UdharTransaction[]
   paymentLogs       PaymentLog[]
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
+  khataPhotos       CustomerKhataPhoto[]
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+}
+
+model CustomerKhataPhoto {
+  id               String             @id @default(uuid())
+  customerId       String
+  customer         Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  imageData        String
+  mimeType         String             @default("image/jpeg")
+  imageHash        String
+  contentSignature String?
+  pageLabel        String?
+  rawTranscript    String?
+  transactions     UdharTransaction[]
+  createdAt        DateTime           @default(now())
+
+  @@unique([customerId, imageHash])
 }
 
 model UdharTransaction {
-  id              String      @id @default(uuid())
+  id              String              @id @default(uuid())
   customerId      String
-  customer        Customer    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  customer        Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
   totalAmount     Float
   description     String?
-  transactionDate DateTime    @default(now())
+  transactionDate DateTime            @default(now())
   takenBy         String?
-  source          String      @default("MANUAL") // "MANUAL", "POS", "SCANNER"
-  hasMissingPrice Boolean     @default(false)
-  stockDeducted   Boolean     @default(true)
+  source          String              @default("MANUAL") // "MANUAL", "POS", "SCANNER"
+  hasMissingPrice Boolean             @default(false)
+  stockDeducted   Boolean             @default(true)
   scanRawText     String?
+  photoId         String?
+  photo           CustomerKhataPhoto? @relation(fields: [photoId], references: [id], onDelete: SetNull)
   items           UdharItem[]
-  isPaid          Boolean     @default(false)
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
+  isPaid          Boolean             @default(false)
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
 }
 
 model UdharItem {

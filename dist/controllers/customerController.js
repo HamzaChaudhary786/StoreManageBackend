@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.updateCustomer = exports.deleteCustomer = exports.updateUdharTransactionMeta = exports.updateUdharItemPrice = exports.revertTransaction = exports.paySpecificTransaction = exports.payUdhar = exports.addUdharTransaction = exports.createCustomer = exports.getCustomerById = exports.getCustomers = void 0;
+exports.updateCustomer = exports.deleteCustomerKhataPhoto = exports.getCustomerKhataPhotos = exports.deleteCustomer = exports.updateUdharTransactionMeta = exports.updateUdharItemPrice = exports.revertTransaction = exports.paySpecificTransaction = exports.payUdhar = exports.addUdharTransaction = exports.createCustomer = exports.getCustomerById = exports.getCustomers = void 0;
 const prisma_1 = require("../lib/prisma");
 const ensureScannerSchema_1 = require("../lib/ensureScannerSchema");
 const catchAsync_1 = require("../utils/catchAsync");
@@ -54,10 +54,22 @@ exports.getCustomerById = (0, catchAsync_1.catchAsync)(async (req, res) => {
                 where: { id: req.params.id },
                 include: {
                     udharTransactions: {
-                        include: { items: { include: { product: true } } },
+                        include: {
+                            items: { include: { product: true } },
+                            photo: { select: { id: true, pageLabel: true, createdAt: true } }
+                        },
                         orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }]
                     },
-                    paymentLogs: { orderBy: { createdAt: 'desc' } }
+                    paymentLogs: { orderBy: { createdAt: 'desc' } },
+                    khataPhotos: {
+                        select: {
+                            id: true,
+                            pageLabel: true,
+                            createdAt: true,
+                            _count: { select: { transactions: true } }
+                        },
+                        orderBy: { createdAt: 'desc' }
+                    }
                 }
             });
         }
@@ -217,12 +229,17 @@ exports.addUdharTransaction = (0, catchAsync_1.catchAsync)(async (req, res) => {
 });
 exports.payUdhar = (0, catchAsync_1.catchAsync)(async (req, res) => {
     const { customerId, amount, note } = req.body;
+    const parsedAmount = parseFloat(amount);
+    if (!customerId || Number.isNaN(parsedAmount) || parsedAmount <= 0) {
+        res.status(400);
+        throw new Error('Customer ID and valid payment amount greater than 0 are required');
+    }
     await prisma_1.prisma.$transaction(async (tx) => {
         // Decrement balance
-        await tx.customer.update({ where: { id: customerId }, data: { currentBalance: { decrement: parseFloat(amount) } } });
+        await tx.customer.update({ where: { id: customerId }, data: { currentBalance: { decrement: parsedAmount } } });
         // ✅ Log the payment with amount, date, and optional note
         await tx.paymentLog.create({
-            data: { customerId, amount: parseFloat(amount), note: note || '' }
+            data: { customerId, amount: parsedAmount, note: note || '' }
         });
     });
     res.json({ message: 'Payment recorded successfully' });
@@ -382,6 +399,7 @@ exports.updateUdharItemPrice = (0, catchAsync_1.catchAsync)(async (req, res) => 
     res.json(result);
 });
 exports.updateUdharTransactionMeta = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
     const { transactionId } = req.params;
     const { transactionDate, takenBy, description } = req.body;
     const existing = await prisma_1.prisma.udharTransaction.findUnique({ where: { id: transactionId } });
@@ -428,9 +446,40 @@ exports.deleteCustomer = (0, catchAsync_1.catchAsync)(async (req, res) => {
         await tx.udharItem.deleteMany({ where: { udharTransaction: { customerId: id } } });
         await tx.udharTransaction.deleteMany({ where: { customerId: id } });
         await tx.paymentLog.deleteMany({ where: { customerId: id } });
+        await tx.customerKhataPhoto.deleteMany({ where: { customerId: id } }).catch(() => { });
         await tx.customer.delete({ where: { id: id } });
     });
     res.status(204).json({ status: 'success' });
+});
+exports.getCustomerKhataPhotos = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
+    const customerId = req.params.id;
+    const photos = await prisma_1.prisma.customerKhataPhoto.findMany({
+        where: { customerId },
+        select: {
+            id: true,
+            customerId: true,
+            imageData: true,
+            mimeType: true,
+            pageLabel: true,
+            rawTranscript: true,
+            createdAt: true,
+            _count: { select: { transactions: true } }
+        },
+        orderBy: { createdAt: 'desc' }
+    });
+    res.json(photos);
+});
+exports.deleteCustomerKhataPhoto = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
+    const photoId = req.params.photoId;
+    const existing = await prisma_1.prisma.customerKhataPhoto.findUnique({ where: { id: photoId } });
+    if (!existing) {
+        res.status(404);
+        throw new Error('Khata photo not found');
+    }
+    await prisma_1.prisma.customerKhataPhoto.delete({ where: { id: photoId } });
+    res.json({ message: 'Khata photo deleted' });
 });
 exports.updateCustomer = (0, catchAsync_1.catchAsync)(async (req, res) => {
     const { id } = req.params;

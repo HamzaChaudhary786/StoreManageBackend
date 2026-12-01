@@ -31,11 +31,13 @@ router.post('/transaction', customerController_1.addUdharTransaction);
 router.patch('/transaction/:transactionId', customerController_1.updateUdharTransactionMeta);
 router.delete('/transaction/:transactionId', customerController_1.revertTransaction);
 router.patch('/transaction-item/:itemId/price', customerController_1.updateUdharItemPrice);
+router.delete('/khata-photos/:photoId', customerController_1.deleteCustomerKhataPhoto);
 router.post('/pay', customerController_1.payUdhar);
 router.post('/pay-transaction/:id', customerController_1.paySpecificTransaction);
 router.route('/')
     .get(customerController_1.getCustomers)
     .post(customerController_1.createCustomer);
+router.get('/:id/khata-photos', customerController_1.getCustomerKhataPhotos);
 router.route('/:id')
     .get(customerController_1.getCustomerById)
     .patch(customerController_1.updateCustomer)
