@@ -13,11 +13,12 @@ export async function ensureScannerSchema(): Promise<boolean> {
 
   inflightPromise = (async () => {
     try {
-      const rows = await prisma.$queryRaw<Array<{ col_count: number; has_tx_date: number; photo_table: number }>>`
+      const rows = await prisma.$queryRaw<Array<{ col_count: number; has_tx_date: number; photo_table: number; setting_table: number }>>`
         SELECT
           COUNT(*)::int AS col_count,
           COALESCE(SUM(CASE WHEN table_name = 'UdharTransaction' AND column_name = 'transactionDate' THEN 1 ELSE 0 END), 0)::int AS has_tx_date,
-          (SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'CustomerKhataPhoto') AS photo_table
+          (SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'CustomerKhataPhoto') AS photo_table,
+          (SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'AppSetting') AS setting_table
         FROM information_schema.columns
         WHERE table_schema = 'public'
           AND (
@@ -28,7 +29,7 @@ export async function ensureScannerSchema(): Promise<boolean> {
       `;
 
       const row = rows[0];
-      if (row && Number(row.col_count) >= 13 && Number(row.photo_table) >= 1) {
+      if (row && Number(row.col_count) >= 13 && Number(row.photo_table) >= 1 && Number(row.setting_table) >= 1) {
         schemaReady = true;
         return true;
       }
@@ -36,6 +37,12 @@ export async function ensureScannerSchema(): Promise<boolean> {
       const hadTxDateBefore = Boolean(row && Number(row.has_tx_date) > 0);
 
       const statements = [
+        `CREATE TABLE IF NOT EXISTS "AppSetting" (
+          "key" TEXT NOT NULL,
+          "value" TEXT NOT NULL,
+          "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT "AppSetting_pkey" PRIMARY KEY ("key")
+        )`,
         `CREATE TABLE IF NOT EXISTS "CustomerKhataPhoto" (
           "id" TEXT NOT NULL,
           "customerId" TEXT NOT NULL,

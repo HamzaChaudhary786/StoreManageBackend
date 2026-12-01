@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { prisma } from '../lib/prisma';
+import { resolveGeminiConfigStatus, saveStoredGeminiKey } from '../lib/scannerConfig';
 import {
   cleanBase64Data,
   computeImageHash,
@@ -91,6 +92,7 @@ export interface ImageAnalysisStatus {
 export interface AnalyzeResult {
   provider: string;
   model: string;
+  savedToServer?: boolean;
   detectedLanguages: string[];
   pageType: string;
   pageHeaderCustomer: {
@@ -657,10 +659,12 @@ export async function analyzeUdharImages(
     throw err;
   }
 
-  const apiKey = (options.apiKey || process.env.GEMINI_API_KEY || '').trim();
+  const providedKey = (options.apiKey || '').trim();
+  const configStatus = providedKey ? null : await resolveGeminiConfigStatus();
+  const apiKey = providedKey || configStatus?.key || '';
   if (!apiKey) {
     const err: any = new Error(
-      'GEMINI_API_KEY is not configured on the backend. Add GEMINI_API_KEY to backend/.env or provide one in the scanner settings.'
+      'Gemini API Key is not configured yet. Save it once in Scanner settings (or set GEMINI_API_KEY on backend) and it will stay saved across Web & Mobile.'
     );
     err.statusCode = 400;
     err.code = 'GEMINI_API_KEY_MISSING';
@@ -902,6 +906,17 @@ export async function analyzeUdharImages(
     parsed = JSON.parse(cleaned);
   } catch (e) {
     throw new Error('Failed to parse structured JSON from Gemini OCR response.');
+  }
+
+  // If the user passed a working key in the request and backend has no env key, persist it once in DB
+  let savedToServer = false;
+  if (providedKey && !process.env.GEMINI_API_KEY?.trim()) {
+    try {
+      await saveStoredGeminiKey(providedKey);
+      savedToServer = true;
+    } catch {
+      // non-fatal
+    }
   }
 
   const rawEntries: any[] = Array.isArray(parsed?.entries) ? parsed.entries : [];
@@ -1251,6 +1266,7 @@ export async function analyzeUdharImages(
   return {
     provider: 'gemini',
     model: usedModel,
+    ...(savedToServer ? { savedToServer: true } : {}),
     detectedLanguages: Array.isArray(parsed?.detectedLanguages) ? parsed.detectedLanguages : [],
     pageType: parsed?.pageType || 'MIXED',
     pageHeaderCustomer,

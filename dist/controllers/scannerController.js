@@ -3,19 +3,50 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.commitScannedEntries = exports.analyzeUdharBook = exports.getScannerStatus = void 0;
+exports.commitScannedEntries = exports.analyzeUdharBook = exports.deleteScannerConfig = exports.saveScannerConfig = exports.getScannerStatus = void 0;
 const crypto_1 = __importDefault(require("crypto"));
 const prisma_1 = require("../lib/prisma");
 const ensureScannerSchema_1 = require("../lib/ensureScannerSchema");
+const scannerConfig_1 = require("../lib/scannerConfig");
 const khataDedupe_1 = require("../lib/khataDedupe");
 const catchAsync_1 = require("../utils/catchAsync");
 const udharScannerService_1 = require("../services/udharScannerService");
 exports.getScannerStatus = (0, catchAsync_1.catchAsync)(async (_req, res) => {
-    const configured = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
+    const status = await (0, scannerConfig_1.resolveGeminiConfigStatus)();
     res.json({
-        configured,
+        configured: status.configured,
+        source: status.source,
+        maskedKey: status.maskedKey,
         provider: 'gemini',
         model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+    });
+});
+exports.saveScannerConfig = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    if (!apiKey) {
+        res.status(400);
+        throw new Error('Please enter a valid Gemini API key.');
+    }
+    const { maskedKey } = await (0, scannerConfig_1.saveStoredGeminiKey)(apiKey);
+    res.json({
+        configured: true,
+        source: process.env.GEMINI_API_KEY?.trim() ? 'env' : 'database',
+        maskedKey,
+        provider: 'gemini',
+        model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+        message: 'Gemini API key saved permanently on backend!',
+    });
+});
+exports.deleteScannerConfig = (0, catchAsync_1.catchAsync)(async (_req, res) => {
+    await (0, scannerConfig_1.deleteStoredGeminiKey)();
+    const status = await (0, scannerConfig_1.resolveGeminiConfigStatus)();
+    res.json({
+        configured: status.configured,
+        source: status.source,
+        maskedKey: status.maskedKey,
+        provider: 'gemini',
+        model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+        message: 'Saved Gemini API key removed from backend database.',
     });
 });
 exports.analyzeUdharBook = (0, catchAsync_1.catchAsync)(async (req, res) => {

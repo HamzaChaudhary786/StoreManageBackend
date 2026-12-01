@@ -17,6 +17,8 @@ import {
 } from '../controllers/customerController';
 import {
   getScannerStatus,
+  saveScannerConfig,
+  deleteScannerConfig,
   analyzeUdharBook,
   commitScannedEntries
 } from '../controllers/scannerController';
@@ -40,6 +42,8 @@ router.use(protect, authorizeAdmin);
 
 // Udhar Book AI Scanner routes (must appear BEFORE /:id)
 router.get('/scanner/status', getScannerStatus);
+router.post('/scanner/config', saveScannerConfig);
+router.delete('/scanner/config', deleteScannerConfig);
 router.post('/scanner/analyze', scannerUpload.array('images', 5), analyzeUdharBook);
 router.post('/scanner/commit', commitScannedEntries);
 

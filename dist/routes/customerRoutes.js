@@ -24,6 +24,8 @@ const scannerUpload = (0, multer_1.default)({
 router.use(authMiddleware_1.protect, authMiddleware_1.authorizeAdmin);
 // Udhar Book AI Scanner routes (must appear BEFORE /:id)
 router.get('/scanner/status', scannerController_1.getScannerStatus);
+router.post('/scanner/config', scannerController_1.saveScannerConfig);
+router.delete('/scanner/config', scannerController_1.deleteScannerConfig);
 router.post('/scanner/analyze', scannerUpload.array('images', 5), scannerController_1.analyzeUdharBook);
 router.post('/scanner/commit', scannerController_1.commitScannedEntries);
 // Transaction & Payment routes (must appear BEFORE /:id)

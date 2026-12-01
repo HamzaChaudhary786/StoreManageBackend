@@ -7,6 +7,7 @@ exports.normalizeDigits = normalizeDigits;
 exports.analyzeUdharImages = analyzeUdharImages;
 const axios_1 = __importDefault(require("axios"));
 const prisma_1 = require("../lib/prisma");
+const scannerConfig_1 = require("../lib/scannerConfig");
 const khataDedupe_1 = require("../lib/khataDedupe");
 const DEPRECATED_MODELS = new Set([
     'gemini-1.5-flash',
@@ -479,9 +480,11 @@ async function analyzeUdharImages(images, options = {}) {
         err.statusCode = 400;
         throw err;
     }
-    const apiKey = (options.apiKey || process.env.GEMINI_API_KEY || '').trim();
+    const providedKey = (options.apiKey || '').trim();
+    const configStatus = providedKey ? null : await (0, scannerConfig_1.resolveGeminiConfigStatus)();
+    const apiKey = providedKey || configStatus?.key || '';
     if (!apiKey) {
-        const err = new Error('GEMINI_API_KEY is not configured on the backend. Add GEMINI_API_KEY to backend/.env or provide one in the scanner settings.');
+        const err = new Error('Gemini API Key is not configured yet. Save it once in Scanner settings (or set GEMINI_API_KEY on backend) and it will stay saved across Web & Mobile.');
         err.statusCode = 400;
         err.code = 'GEMINI_API_KEY_MISSING';
         throw err;
@@ -700,6 +703,17 @@ async function analyzeUdharImages(images, options = {}) {
     }
     catch (e) {
         throw new Error('Failed to parse structured JSON from Gemini OCR response.');
+    }
+    // If the user passed a working key in the request and backend has no env key, persist it once in DB
+    let savedToServer = false;
+    if (providedKey && !process.env.GEMINI_API_KEY?.trim()) {
+        try {
+            await (0, scannerConfig_1.saveStoredGeminiKey)(providedKey);
+            savedToServer = true;
+        }
+        catch {
+            // non-fatal
+        }
     }
     const rawEntries = Array.isArray(parsed?.entries) ? parsed.entries : [];
     // Resolve header customer if available
@@ -992,6 +1006,7 @@ async function analyzeUdharImages(images, options = {}) {
     return {
         provider: 'gemini',
         model: usedModel,
+        ...(savedToServer ? { savedToServer: true } : {}),
         detectedLanguages: Array.isArray(parsed?.detectedLanguages) ? parsed.detectedLanguages : [],
         pageType: parsed?.pageType || 'MIXED',
         pageHeaderCustomer,

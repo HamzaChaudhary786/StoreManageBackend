@@ -3,6 +3,11 @@ import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
 import { ensureScannerSchema } from '../lib/ensureScannerSchema';
 import {
+  resolveGeminiConfigStatus,
+  saveStoredGeminiKey,
+  deleteStoredGeminiKey,
+} from '../lib/scannerConfig';
+import {
   cleanBase64Data,
   computeImageHash,
   buildContentSignature,
@@ -14,11 +19,43 @@ import { catchAsync } from '../utils/catchAsync';
 import { analyzeUdharImages, ScannedImageInput } from '../services/udharScannerService';
 
 export const getScannerStatus = catchAsync(async (_req: Request, res: Response) => {
-  const configured = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
+  const status = await resolveGeminiConfigStatus();
   res.json({
-    configured,
+    configured: status.configured,
+    source: status.source,
+    maskedKey: status.maskedKey,
     provider: 'gemini',
     model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+  });
+});
+
+export const saveScannerConfig = catchAsync(async (req: Request, res: Response) => {
+  const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+  if (!apiKey) {
+    res.status(400);
+    throw new Error('Please enter a valid Gemini API key.');
+  }
+  const { maskedKey } = await saveStoredGeminiKey(apiKey);
+  res.json({
+    configured: true,
+    source: process.env.GEMINI_API_KEY?.trim() ? 'env' : 'database',
+    maskedKey,
+    provider: 'gemini',
+    model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+    message: 'Gemini API key saved permanently on backend!',
+  });
+});
+
+export const deleteScannerConfig = catchAsync(async (_req: Request, res: Response) => {
+  await deleteStoredGeminiKey();
+  const status = await resolveGeminiConfigStatus();
+  res.json({
+    configured: status.configured,
+    source: status.source,
+    maskedKey: status.maskedKey,
+    provider: 'gemini',
+    model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+    message: 'Saved Gemini API key removed from backend database.',
   });
 });
 

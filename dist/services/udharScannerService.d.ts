@@ -73,6 +73,7 @@ export interface ImageAnalysisStatus {
 export interface AnalyzeResult {
     provider: string;
     model: string;
+    savedToServer?: boolean;
     detectedLanguages: string[];
     pageType: string;
     pageHeaderCustomer: {
