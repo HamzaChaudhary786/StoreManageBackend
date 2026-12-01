@@ -18,9 +18,20 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
   }
 
   let totalAmount = 0;
-  for (const item of items) {
-    totalAmount += item.quantity * item.priceAtTime;
-  }
+  const normalizedItems = items.map((item: any) => {
+    const qty = Number(item.quantity);
+    const price = Number(item.priceAtTime ?? item.unitPrice ?? item.price);
+    if (!item.productId || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
+      res.status(400);
+      throw new Error('Each sale item must include valid productId, quantity (> 0), and priceAtTime (>= 0)');
+    }
+    totalAmount += qty * price;
+    return {
+      ...item,
+      quantity: qty,
+      priceAtTime: price,
+    };
+  });
 
   const transaction = await prisma.$transaction(async (tx: any) => {
     let sale;
@@ -34,7 +45,7 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
           description: description || 'POS Udhar Sale',
           source: 'POS',
           items: {
-            create: items.map((i: any) => ({
+            create: normalizedItems.map((i: any) => ({
               productId: i.productId,
               quantity: i.quantity,
               priceAtTime: i.priceAtTime,
@@ -55,7 +66,7 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
         data: {
           totalAmount,
           items: {
-            create: items.map((i: any) => ({
+            create: normalizedItems.map((i: any) => ({
               productId: i.productId,
               quantity: i.quantity,
               priceAtTime: i.priceAtTime
@@ -66,13 +77,13 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
     }
 
     // 3. Batch Validate & Update Product Stocks + Log
-    const productIds = items.map((i: any) => i.productId);
+    const productIds = normalizedItems.map((i: any) => i.productId);
     const existingProducts = await tx.product.findMany({
       where: { id: { in: productIds } }
     });
     const productMap = new Map<string, any>(existingProducts.map((p: any) => [p.id, p]));
 
-    for (const item of items) {
+    for (const item of normalizedItems) {
       const product = productMap.get(item.productId);
       if (!product) throw new Error(`Product not found: ${item.productId}`);
 
