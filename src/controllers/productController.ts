@@ -49,7 +49,33 @@ export const getProducts = catchAsync(async (req: Request, res: Response) => {
     return { ...p, profit, profitMargin, costPerRetailUnit };
   });
 
+  if (req.query.page !== undefined) {
+    const page = Math.max(1, parseInt(String(req.query.page), 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit || '50'), 10) || 50));
+    const total = productsWithProfit.length;
+    const items = productsWithProfit.slice((page - 1) * limit, page * limit);
+    res.json({ items, total, page, totalPages: Math.max(1, Math.ceil(total / limit)) });
+    return;
+  }
+
+  res.setHeader('Cache-Control', 'private, max-age=10, stale-while-revalidate=30');
   res.json(productsWithProfit);
+});
+
+export const getStockLogs = catchAsync(async (req: Request, res: Response) => {
+  const limit = Math.min(500, Math.max(1, parseInt(String(req.query.limit || '150'), 10) || 150));
+  const productId = typeof req.query.productId === 'string' && req.query.productId.trim() ? req.query.productId.trim() : undefined;
+
+  const logs = await prisma.stockLog.findMany({
+    ...(productId ? { where: { productId } } : {}),
+    include: {
+      product: { select: { id: true, name: true, sku: true, unit: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: limit,
+  });
+
+  res.json(logs);
 });
 
 export const getProductById = catchAsync(async (req: Request, res: Response) => {

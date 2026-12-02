@@ -13,6 +13,7 @@ exports.getCategories = (0, catchAsync_1.catchAsync)(async (req, res) => {
         },
         orderBy: { name: 'asc' }
     });
+    res.setHeader('Cache-Control', 'private, max-age=15, stale-while-revalidate=60');
     res.json(categories);
 });
 exports.createCategory = (0, catchAsync_1.catchAsync)(async (req, res) => {

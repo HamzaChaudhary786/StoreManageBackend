@@ -28,53 +28,115 @@ export const getDashboardStats = catchAsync(async (req: Request, res: Response) 
   const todayStart = new Date();
   todayStart.setHours(0, 0, 0, 0);
 
+  const sevenDaysStart = new Date(todayStart);
+  sevenDaysStart.setDate(sevenDaysStart.getDate() - 6);
+
   const [
-    totalProducts,
-    outOfStock,
-    lowStock,
+    totalCustomers,
+    activeDebtorsCount,
     totalUdhar,
     products,
-    todayCashOrders,
-    todayUdharSales,
+    weekCashOrders,
+    weekUdharSales,
     recentUdharTx,
     recentCashOrders
   ] = await Promise.all([
-    prisma.product.count(),
-    prisma.product.count({ where: { stock: 0 } }),
-    prisma.product.count({ where: { stock: { gt: 0 } } }), // will filter below
+    prisma.customer.count(),
+    prisma.customer.count({ where: { currentBalance: { gt: 0 } } }),
     prisma.customer.aggregate({ _sum: { currentBalance: true } }),
-    prisma.product.findMany({ select: { buyPrice: true, salePrice: true, stock: true, piecesPerUnit: true } }),
-    prisma.order.findMany({ where: { createdAt: { gte: todayStart } }, select: { totalAmount: true, items: { include: { product: { select: { buyPrice: true, piecesPerUnit: true } } } } } }),
-    prisma.udharTransaction.findMany({ where: { transactionDate: { gte: todayStart } }, select: { totalAmount: true, items: { select: { priceAtTime: true, quantity: true, isPriceMissing: true, product: { select: { buyPrice: true, piecesPerUnit: true } } } } } }),
-    prisma.udharTransaction.findMany({ include: { customer: { select: { name: true } } }, orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }], take: 5 }),
+    prisma.product.findMany({
+      select: { buyPrice: true, stock: true, piecesPerUnit: true, minStockLevel: true }
+    }),
+    prisma.order.findMany({
+      where: { createdAt: { gte: sevenDaysStart } },
+      select: {
+        totalAmount: true,
+        discount: true,
+        createdAt: true,
+        items: { include: { product: { select: { buyPrice: true, piecesPerUnit: true } } } }
+      }
+    }),
+    prisma.udharTransaction.findMany({
+      where: { transactionDate: { gte: sevenDaysStart } },
+      select: {
+        totalAmount: true,
+        discount: true,
+        transactionDate: true,
+        items: {
+          select: {
+            priceAtTime: true,
+            quantity: true,
+            isPriceMissing: true,
+            product: { select: { buyPrice: true, piecesPerUnit: true } }
+          }
+        }
+      }
+    }),
+    prisma.udharTransaction.findMany({
+      include: { customer: { select: { name: true } } },
+      orderBy: [{ transactionDate: 'desc' }, { createdAt: 'desc' }],
+      take: 5
+    }),
     prisma.order.findMany({ orderBy: { createdAt: 'desc' }, take: 5 })
   ]);
 
-  // ✅ Correct stock value: cost per retail unit × stock
-  const totalStockValue = products.reduce((acc: number, p: any) => {
-    const costPerUnit = p.piecesPerUnit > 1 ? p.buyPrice / p.piecesPerUnit : p.buyPrice;
-    return acc + costPerUnit * p.stock;
-  }, 0);
+  let totalProducts = products.length;
+  let outOfStock = 0;
+  let lowStockCount = 0;
+  let totalStockValue = 0;
 
-  // ✅ Today's Revenue: cash + udhar
+  for (const p of products) {
+    if (p.stock === 0) outOfStock++;
+    else if (p.stock <= (p.minStockLevel || 5)) lowStockCount++;
+    const costPerUnit = p.piecesPerUnit > 1 ? p.buyPrice / p.piecesPerUnit : p.buyPrice;
+    totalStockValue += costPerUnit * p.stock;
+  }
+
+  const todayTime = todayStart.getTime();
+  const todayCashOrders = weekCashOrders.filter((o: any) => new Date(o.createdAt).getTime() >= todayTime);
+  const todayUdharSales = weekUdharSales.filter((t: any) => new Date(t.transactionDate).getTime() >= todayTime);
+
   const todayCashRevenue = todayCashOrders.reduce((s: number, o: any) => s + o.totalAmount, 0);
   const todayUdharRevenue = todayUdharSales.reduce((s: number, t: any) => s + t.totalAmount, 0);
   const todayRevenue = todayCashRevenue + todayUdharRevenue;
 
-  // ✅ Today's Profit: revenue - cost of goods sold
   const calcProfit = (orders: any[]) =>
-    orders.reduce((sum, o) =>
-      sum + o.items.reduce((s: number, i: any) => {
+    orders.reduce((sum, o) => {
+      const itemProfit = o.items.reduce((s: number, i: any) => {
         if (!i.product || i.isPriceMissing) return s;
         const cost = i.product.piecesPerUnit > 1 ? i.product.buyPrice / i.product.piecesPerUnit : i.product.buyPrice;
         return s + (i.priceAtTime - cost) * i.quantity;
-      }, 0), 0);
+      }, 0);
+      return sum + (itemProfit - (Number(o.discount) || 0));
+    }, 0);
 
   const todayProfit = calcProfit(todayCashOrders) + calcProfit(todayUdharSales);
 
-  // ✅ Low stock (runtime filter using minStockLevel per product)
-  const lowStockCount = (await prisma.product.findMany({ select: { stock: true, minStockLevel: true } }))
-    .filter((p: any) => p.stock > 0 && p.stock <= (p.minStockLevel || 5)).length;
+  // Build 7-day trend series for Dashboard & Analytics charts
+  const trendMap = new Map<string, { date: string; label: string; cash: number; udhar: number; total: number }>();
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(sevenDaysStart);
+    d.setDate(sevenDaysStart.getDate() + i);
+    const key = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString('en-PK', { weekday: 'short' });
+    trendMap.set(key, { date: key, label, cash: 0, udhar: 0, total: 0 });
+  }
+  for (const o of weekCashOrders) {
+    const key = new Date(o.createdAt).toISOString().slice(0, 10);
+    const bucket = trendMap.get(key);
+    if (bucket) {
+      bucket.cash += o.totalAmount;
+      bucket.total += o.totalAmount;
+    }
+  }
+  for (const u of weekUdharSales) {
+    const key = new Date(u.transactionDate).toISOString().slice(0, 10);
+    const bucket = trendMap.get(key);
+    if (bucket) {
+      bucket.udhar += u.totalAmount;
+      bucket.total += u.totalAmount;
+    }
+  }
 
   // ✅ Combined recent activity
   const recentActivity = [
@@ -82,16 +144,20 @@ export const getDashboardStats = catchAsync(async (req: Request, res: Response) 
     ...recentCashOrders.map((o: any) => ({ id: o.id, name: 'Walk-in Customer', amount: o.totalAmount, type: 'CASH', createdAt: o.createdAt }))
   ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 8);
 
+  res.setHeader('Cache-Control', 'private, max-age=10, stale-while-revalidate=30');
   res.json({
     totalProducts,
     outOfStock,
     lowStock: lowStockCount,
+    totalCustomers,
+    activeDebtorsCount,
     totalUdhar: totalUdhar._sum.currentBalance || 0,
     totalStockValue,
     todayRevenue,
     todayCashRevenue,
     todayUdharRevenue,
     todayProfit,
+    dailyTrend: Array.from(trendMap.values()),
     recentActivity
   });
 });
@@ -254,9 +320,24 @@ export const getNotifications = catchAsync(async (req: Request, res: Response) =
   res.json(notifications);
 });
 
+export const getUnreadNotificationCount = catchAsync(async (_req: Request, res: Response) => {
+  const unreadCount = await prisma.adminNotification.count({
+    where: { isRead: false }
+  });
+  res.json({ unreadCount });
+});
+
 export const markAsRead = catchAsync(async (req: Request, res: Response) => {
   await prisma.adminNotification.update({
     where: { id: req.params.id as string },
+    data: { isRead: true }
+  });
+  res.json({ success: true });
+});
+
+export const markAllAsRead = catchAsync(async (_req: Request, res: Response) => {
+  await prisma.adminNotification.updateMany({
+    where: { isRead: false },
     data: { isRead: true }
   });
   res.json({ success: true });

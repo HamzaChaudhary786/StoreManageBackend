@@ -10,6 +10,7 @@ export declare const updateUdharItemPrice: (req: Request, res: Response, next: i
 export declare const updateUdharTransactionMeta: (req: Request, res: Response, next: import("express").NextFunction) => void;
 export declare const deleteCustomer: (req: Request, res: Response, next: import("express").NextFunction) => void;
 export declare const getCustomerKhataPhotos: (req: Request, res: Response, next: import("express").NextFunction) => void;
+export declare const getCustomerKhataPhotoImage: (req: Request, res: Response, next: import("express").NextFunction) => void;
 export declare const uploadCustomerKhataPhotos: (req: Request, res: Response, next: import("express").NextFunction) => void;
 export declare const deleteCustomerKhataPhoto: (req: Request, res: Response, next: import("express").NextFunction) => void;
 export declare const updateCustomer: (req: Request, res: Response, next: import("express").NextFunction) => void;

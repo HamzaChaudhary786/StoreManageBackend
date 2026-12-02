@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.bulkCSVUpload = exports.switchCategory = exports.bulkImportProducts = exports.deleteProduct = exports.updateStock = exports.updateProduct = exports.createProduct = exports.getProductById = exports.getProducts = void 0;
+exports.bulkCSVUpload = exports.switchCategory = exports.bulkImportProducts = exports.deleteProduct = exports.updateStock = exports.updateProduct = exports.createProduct = exports.getProductById = exports.getStockLogs = exports.getProducts = void 0;
 const prisma_1 = require("../lib/prisma");
 const catchAsync_1 = require("../utils/catchAsync");
 const csv_parser_1 = __importDefault(require("csv-parser"));
@@ -45,7 +45,29 @@ exports.getProducts = (0, catchAsync_1.catchAsync)(async (req, res) => {
         const profitMargin = costPerRetailUnit > 0 ? (profit / costPerRetailUnit) * 100 : 0;
         return { ...p, profit, profitMargin, costPerRetailUnit };
     });
+    if (req.query.page !== undefined) {
+        const page = Math.max(1, parseInt(String(req.query.page), 10) || 1);
+        const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit || '50'), 10) || 50));
+        const total = productsWithProfit.length;
+        const items = productsWithProfit.slice((page - 1) * limit, page * limit);
+        res.json({ items, total, page, totalPages: Math.max(1, Math.ceil(total / limit)) });
+        return;
+    }
+    res.setHeader('Cache-Control', 'private, max-age=10, stale-while-revalidate=30');
     res.json(productsWithProfit);
+});
+exports.getStockLogs = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    const limit = Math.min(500, Math.max(1, parseInt(String(req.query.limit || '150'), 10) || 150));
+    const productId = typeof req.query.productId === 'string' && req.query.productId.trim() ? req.query.productId.trim() : undefined;
+    const logs = await prisma_1.prisma.stockLog.findMany({
+        ...(productId ? { where: { productId } } : {}),
+        include: {
+            product: { select: { id: true, name: true, sku: true, unit: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+    });
+    res.json(logs);
 });
 exports.getProductById = (0, catchAsync_1.catchAsync)(async (req, res) => {
     const product = await prisma_1.prisma.product.findUnique({

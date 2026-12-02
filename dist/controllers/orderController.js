@@ -10,12 +10,12 @@ const catchAsync_1 = require("../utils/catchAsync");
  */
 exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
     await (0, ensureScannerSchema_1.ensureScannerSchema)();
-    const { customerId, items, description, isUdhar } = req.body; // isUdhar: boolean
+    const { customerId, items, description, isUdhar, discount: rawDiscount = 0 } = req.body; // isUdhar: boolean
     if (!items || items.length === 0) {
         res.status(400);
         throw new Error('No items in sale');
     }
-    let totalAmount = 0;
+    let subtotal = 0;
     const normalizedItems = items.map((item) => {
         const qty = Number(item.quantity);
         const price = Number(item.priceAtTime ?? item.unitPrice ?? item.price);
@@ -23,13 +23,15 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
             res.status(400);
             throw new Error('Each sale item must include valid productId, quantity (> 0), and priceAtTime (>= 0)');
         }
-        totalAmount += qty * price;
+        subtotal += qty * price;
         return {
             ...item,
             quantity: qty,
             priceAtTime: price,
         };
     });
+    const safeDiscount = Math.min(subtotal, Math.max(0, Number(rawDiscount) || 0));
+    const totalAmount = Math.max(0, subtotal - safeDiscount);
     const transaction = await prisma_1.prisma.$transaction(async (tx) => {
         let sale;
         if (isUdhar) {
@@ -39,6 +41,7 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
                 data: {
                     customerId,
                     totalAmount,
+                    discount: safeDiscount,
                     description: description || 'POS Udhar Sale',
                     source: 'POS',
                     items: {
@@ -62,6 +65,7 @@ exports.createSale = (0, catchAsync_1.catchAsync)(async (req, res) => {
             sale = await tx.order.create({
                 data: {
                     totalAmount,
+                    discount: safeDiscount,
                     items: {
                         create: normalizedItems.map((i) => ({
                             productId: i.productId,

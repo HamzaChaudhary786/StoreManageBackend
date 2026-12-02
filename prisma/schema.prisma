@@ -44,8 +44,12 @@ model Product {
   stockLogs      StockLog[]
   udharItems     UdharItem[]
   orderItems     OrderItem[]
-  createdAt      DateTime    @default(now())
-  updatedAt      DateTime    @updatedAt
+  aliases        ProductAlias[]
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@index([categoryId])
+  @@index([stock])
 }
 
 model Customer {
@@ -57,6 +61,7 @@ model Customer {
   udharTransactions UdharTransaction[]
   paymentLogs       PaymentLog[]
   khataPhotos       CustomerKhataPhoto[]
+  aliases           CustomerAlias[]
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
 }
@@ -75,6 +80,7 @@ model CustomerKhataPhoto {
   createdAt        DateTime           @default(now())
 
   @@unique([customerId, imageHash])
+  @@index([customerId, createdAt])
 }
 
 model UdharTransaction {
@@ -82,6 +88,7 @@ model UdharTransaction {
   customerId      String
   customer        Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
   totalAmount     Float
+  discount        Float               @default(0)
   description     String?
   transactionDate DateTime            @default(now())
   takenBy         String?
@@ -95,6 +102,9 @@ model UdharTransaction {
   isPaid          Boolean             @default(false)
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
+
+  @@index([customerId, transactionDate])
+  @@index([photoId])
 }
 
 model UdharItem {
@@ -111,14 +121,20 @@ model UdharItem {
   totalPrice         Float?
   isPriceMissing     Boolean          @default(false)
   rawText            String?
+
+  @@index([udharTransactionId])
+  @@index([productId])
 }
 
 model Order {
   id          String      @id @default(uuid())
   totalAmount Float
+  discount    Float       @default(0)
   items       OrderItem[]
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
+
+  @@index([createdAt])
 }
 
 model OrderItem {
@@ -140,6 +156,8 @@ model StockLog {
   current   Float
   reason    String   // e.g., "PURCHASE", "AUDIT", "UDHAR"
   createdAt DateTime @default(now())
+
+  @@index([productId, createdAt])
 }
 
 model AdminNotification {
@@ -149,6 +167,8 @@ model AdminNotification {
   isRead    Boolean  @default(false)
   type      String   @default("LOW_STOCK")
   createdAt DateTime @default(now())
+
+  @@index([isRead, createdAt])
 }
 
 model PaymentLog {
@@ -158,10 +178,69 @@ model PaymentLog {
   amount     Float
   note       String?
   createdAt  DateTime @default(now())
+
+  @@index([customerId, createdAt])
 }
 
 model AppSetting {
   key       String   @id
   value     String
   updatedAt DateTime @updatedAt
+}
+
+model IdempotencyRecord {
+  key          String   @id
+  method       String
+  path         String
+  statusCode   Int
+  responseBody String
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model UdharScanDataset {
+  id                  String   @id @default(uuid())
+  photoId             String?
+  customerId          String?
+  modelUsed           String
+  provider            String   @default("gemini")
+  detectedLanguages   String?
+  aiRawOutputJson     String
+  humanFinalJson      String
+  correctionRate      Float    @default(0)
+  fieldCount          Int      @default(0)
+  editedFieldCount    Int      @default(0)
+  approvedForTraining Boolean  @default(true)
+  createdAt           DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([approvedForTraining, correctionRate])
+}
+
+model CustomerAlias {
+  id              String   @id @default(uuid())
+  customerId      String
+  customer        Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  aliasName       String
+  normalizedAlias String
+  relationHint    String?
+  usageCount      Int      @default(1)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([customerId, normalizedAlias])
+}
+
+model ProductAlias {
+  id              String   @id @default(uuid())
+  productId       String
+  product         Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  aliasName       String
+  normalizedAlias String
+  usageCount      Int      @default(1)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([productId, normalizedAlias])
 }

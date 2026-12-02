@@ -1,4 +1,5 @@
 export type GeminiKeySource = 'env' | 'database' | null;
+export type ScannerProviderMode = 'gemini' | 'custom_ml' | 'hybrid';
 export declare function maskApiKey(key: string): string;
 /**
  * Reads the persisted Gemini API key from PostgreSQL AppSetting table.
@@ -23,4 +24,12 @@ export declare function resolveGeminiConfigStatus(): Promise<{
     maskedKey: string | null;
     key: string;
 }>;
+export declare function resolveMlProviderConfig(): Promise<{
+    provider: ScannerProviderMode;
+    customMlEndpoint: string;
+}>;
+export declare function saveMlProviderConfig(params: {
+    provider?: ScannerProviderMode;
+    customMlEndpoint?: string;
+}): Promise<void>;
 //# sourceMappingURL=scannerConfig.d.ts.map

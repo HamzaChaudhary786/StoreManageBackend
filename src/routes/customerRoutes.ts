@@ -13,6 +13,7 @@ import {
   updateUdharItemPrice,
   updateUdharTransactionMeta,
   getCustomerKhataPhotos,
+  getCustomerKhataPhotoImage,
   uploadCustomerKhataPhotos,
   deleteCustomerKhataPhoto
 } from '../controllers/customerController';
@@ -21,9 +22,11 @@ import {
   saveScannerConfig,
   deleteScannerConfig,
   analyzeUdharBook,
-  commitScannedEntries
+  commitScannedEntries,
+  exportScannerDataset
 } from '../controllers/scannerController';
 import { protect, authorizeAdmin } from '../middlewares/authMiddleware';
+import { idempotencyGuard } from '../middlewares/idempotency';
 
 const router = Router();
 
@@ -45,17 +48,19 @@ router.use(protect, authorizeAdmin);
 router.get('/scanner/status', getScannerStatus);
 router.post('/scanner/config', saveScannerConfig);
 router.delete('/scanner/config', deleteScannerConfig);
+router.get('/scanner/dataset', exportScannerDataset);
 router.post('/scanner/analyze', scannerUpload.array('images', 5), analyzeUdharBook);
-router.post('/scanner/commit', commitScannedEntries);
+router.post('/scanner/commit', idempotencyGuard, commitScannedEntries);
 
 // Transaction & Payment routes (must appear BEFORE /:id)
-router.post('/transaction', addUdharTransaction);
+router.post('/transaction', idempotencyGuard, addUdharTransaction);
 router.patch('/transaction/:transactionId', updateUdharTransactionMeta);
 router.delete('/transaction/:transactionId', revertTransaction);
 router.patch('/transaction-item/:itemId/price', updateUdharItemPrice);
+router.get('/khata-photos/:photoId/image', getCustomerKhataPhotoImage);
 router.delete('/khata-photos/:photoId', deleteCustomerKhataPhoto);
-router.post('/pay', payUdhar);
-router.post('/pay-transaction/:id', paySpecificTransaction);
+router.post('/pay', idempotencyGuard, payUdhar);
+router.post('/pay-transaction/:id', idempotencyGuard, paySpecificTransaction);
 
 router.route('/')
   .get(getCustomers)

@@ -5,9 +5,13 @@ exports.getStoredGeminiKey = getStoredGeminiKey;
 exports.saveStoredGeminiKey = saveStoredGeminiKey;
 exports.deleteStoredGeminiKey = deleteStoredGeminiKey;
 exports.resolveGeminiConfigStatus = resolveGeminiConfigStatus;
+exports.resolveMlProviderConfig = resolveMlProviderConfig;
+exports.saveMlProviderConfig = saveMlProviderConfig;
 const prisma_1 = require("./prisma");
 const ensureScannerSchema_1 = require("./ensureScannerSchema");
 const GEMINI_SETTING_KEY = 'GEMINI_API_KEY';
+const CUSTOM_ML_ENDPOINT_KEY = 'CUSTOM_ML_ENDPOINT';
+const SCANNER_PROVIDER_KEY = 'SCANNER_PROVIDER';
 function maskApiKey(key) {
     const trimmed = key.trim();
     if (!trimmed)
@@ -87,5 +91,54 @@ async function resolveGeminiConfigStatus() {
         maskedKey: null,
         key: '',
     };
+}
+async function resolveMlProviderConfig() {
+    const envEndpoint = (process.env.CUSTOM_ML_ENDPOINT || '').trim();
+    const envProvider = (process.env.SCANNER_PROVIDER || '').trim();
+    try {
+        await (0, ensureScannerSchema_1.ensureScannerSchema)();
+        const rows = await prisma_1.prisma.appSetting.findMany({
+            where: { key: { in: [CUSTOM_ML_ENDPOINT_KEY, SCANNER_PROVIDER_KEY] } },
+            select: { key: true, value: true },
+        });
+        const map = new Map(rows.map((r) => [r.key, r.value]));
+        const endpoint = envEndpoint || (map.get(CUSTOM_ML_ENDPOINT_KEY) || '').trim();
+        const dbProvider = (map.get(SCANNER_PROVIDER_KEY) || '').trim();
+        const provider = ['gemini', 'custom_ml', 'hybrid'].includes(envProvider)
+            ? envProvider
+            : ['gemini', 'custom_ml', 'hybrid'].includes(dbProvider)
+                ? dbProvider
+                : 'gemini';
+        return { provider, customMlEndpoint: endpoint };
+    }
+    catch {
+        return {
+            provider: ['gemini', 'custom_ml', 'hybrid'].includes(envProvider) ? envProvider : 'gemini',
+            customMlEndpoint: envEndpoint,
+        };
+    }
+}
+async function saveMlProviderConfig(params) {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
+    if (params.provider && ['gemini', 'custom_ml', 'hybrid'].includes(params.provider)) {
+        await prisma_1.prisma.appSetting.upsert({
+            where: { key: SCANNER_PROVIDER_KEY },
+            update: { value: params.provider },
+            create: { key: SCANNER_PROVIDER_KEY, value: params.provider },
+        });
+    }
+    if (typeof params.customMlEndpoint === 'string') {
+        const trimmed = params.customMlEndpoint.trim();
+        if (trimmed) {
+            await prisma_1.prisma.appSetting.upsert({
+                where: { key: CUSTOM_ML_ENDPOINT_KEY },
+                update: { value: trimmed },
+                create: { key: CUSTOM_ML_ENDPOINT_KEY, value: trimmed },
+            });
+        }
+        else {
+            await prisma_1.prisma.appSetting.deleteMany({ where: { key: CUSTOM_ML_ENDPOINT_KEY } });
+        }
+    }
 }
 //# sourceMappingURL=scannerConfig.js.map

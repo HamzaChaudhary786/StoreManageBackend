@@ -134,16 +134,23 @@ export const createCustomer = catchAsync(async (req: Request, res: Response) => 
 
 export const addUdharTransaction = catchAsync(async (req: Request, res: Response) => {
   await ensureScannerSchema();
-  const { customerId, items, description, paidAmount = 0, transactionDate, takenBy } = req.body;
-  
-  let totalAmount = 0;
+  const { customerId, items, description, paidAmount = 0, transactionDate, takenBy, discount: rawDiscount = 0 } = req.body;
+
+  if (!customerId || !Array.isArray(items) || items.length === 0) {
+    res.status(400);
+    throw new Error('Customer and at least one item are required');
+  }
+
+  let subtotal = 0;
   for (const item of items) {
     if (!item.isPriceMissing) {
-      totalAmount += item.quantity * item.priceAtTime;
+      subtotal += (Number(item.quantity) || 0) * (Number(item.priceAtTime) || 0);
     }
   }
 
-  const remainingAmount = totalAmount - paidAmount;
+  const safeDiscount = Math.min(subtotal, Math.max(0, Number(rawDiscount) || 0));
+  const totalAmount = Math.max(0, subtotal - safeDiscount);
+  const remainingAmount = totalAmount - (Number(paidAmount) || 0);
   const parsedTxDate = transactionDate ? new Date(transactionDate) : new Date();
   const hasMissingPrice = items.some((i: any) => Boolean(i.isPriceMissing));
 
@@ -153,6 +160,7 @@ export const addUdharTransaction = catchAsync(async (req: Request, res: Response
       data: {
         customerId,
         totalAmount,
+        discount: safeDiscount,
         description,
         transactionDate: Number.isNaN(parsedTxDate.getTime()) ? new Date() : parsedTxDate,
         takenBy: takenBy ? String(takenBy).trim() : null,
@@ -508,14 +516,16 @@ export const deleteCustomer = catchAsync(async (req: Request, res: Response) => 
 export const getCustomerKhataPhotos = catchAsync(async (req: Request, res: Response) => {
   await ensureScannerSchema();
   const customerId = req.params.id as string;
+  const light = req.query.light === '1' || req.query.light === 'true';
 
   const photos = await prisma.customerKhataPhoto.findMany({
     where: { customerId },
     select: {
       id: true,
       customerId: true,
-      imageData: true,
+      ...(light ? {} : { imageData: true }),
       mimeType: true,
+      imageHash: true,
       pageLabel: true,
       rawTranscript: true,
       createdAt: true,
@@ -524,7 +534,43 @@ export const getCustomerKhataPhotos = catchAsync(async (req: Request, res: Respo
     orderBy: { createdAt: 'desc' }
   });
 
-  res.json(photos);
+  res.setHeader('Cache-Control', 'private, max-age=15, stale-while-revalidate=60');
+  res.json(
+    photos.map((p: any) => ({
+      ...p,
+      imageUrl: `/customers/khata-photos/${p.id}/image`,
+    }))
+  );
+});
+
+export const getCustomerKhataPhotoImage = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
+  const photoId = req.params.photoId as string;
+
+  const meta = await prisma.customerKhataPhoto.findUnique({
+    where: { id: photoId },
+    select: { id: true, imageHash: true, mimeType: true, imageData: true }
+  });
+
+  if (!meta) {
+    res.status(404);
+    throw new Error('Khata photo not found');
+  }
+
+  const etag = `"${meta.imageHash}"`;
+  res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+
+  if (req.headers['if-none-match'] === etag) {
+    res.status(304).end();
+    return;
+  }
+
+  const base64Clean = String(meta.imageData || '').replace(/^data:[^;]+;base64,/, '').trim();
+  const buf = Buffer.from(base64Clean, 'base64');
+  res.setHeader('Content-Type', meta.mimeType || 'image/jpeg');
+  res.setHeader('Content-Length', buf.byteLength);
+  res.status(200).send(buf);
 });
 
 export const uploadCustomerKhataPhotos = catchAsync(async (req: Request, res: Response) => {

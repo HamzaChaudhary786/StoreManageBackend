@@ -10,14 +10,14 @@ import { catchAsync } from '../utils/catchAsync';
 
 export const createSale = catchAsync(async (req: Request, res: Response) => {
   await ensureScannerSchema();
-  const { customerId, items, description, isUdhar } = req.body; // isUdhar: boolean
+  const { customerId, items, description, isUdhar, discount: rawDiscount = 0 } = req.body; // isUdhar: boolean
   
   if (!items || items.length === 0) {
     res.status(400);
     throw new Error('No items in sale');
   }
 
-  let totalAmount = 0;
+  let subtotal = 0;
   const normalizedItems = items.map((item: any) => {
     const qty = Number(item.quantity);
     const price = Number(item.priceAtTime ?? item.unitPrice ?? item.price);
@@ -25,13 +25,16 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
       res.status(400);
       throw new Error('Each sale item must include valid productId, quantity (> 0), and priceAtTime (>= 0)');
     }
-    totalAmount += qty * price;
+    subtotal += qty * price;
     return {
       ...item,
       quantity: qty,
       priceAtTime: price,
     };
   });
+
+  const safeDiscount = Math.min(subtotal, Math.max(0, Number(rawDiscount) || 0));
+  const totalAmount = Math.max(0, subtotal - safeDiscount);
 
   const transaction = await prisma.$transaction(async (tx: any) => {
     let sale;
@@ -42,6 +45,7 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
         data: {
           customerId,
           totalAmount,
+          discount: safeDiscount,
           description: description || 'POS Udhar Sale',
           source: 'POS',
           items: {
@@ -65,6 +69,7 @@ export const createSale = catchAsync(async (req: Request, res: Response) => {
       sale = await tx.order.create({
         data: {
           totalAmount,
+          discount: safeDiscount,
           items: {
             create: normalizedItems.map((i: any) => ({
               productId: i.productId,

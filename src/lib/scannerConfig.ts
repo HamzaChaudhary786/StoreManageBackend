@@ -2,8 +2,11 @@ import { prisma } from './prisma';
 import { ensureScannerSchema } from './ensureScannerSchema';
 
 const GEMINI_SETTING_KEY = 'GEMINI_API_KEY';
+const CUSTOM_ML_ENDPOINT_KEY = 'CUSTOM_ML_ENDPOINT';
+const SCANNER_PROVIDER_KEY = 'SCANNER_PROVIDER';
 
 export type GeminiKeySource = 'env' | 'database' | null;
+export type ScannerProviderMode = 'gemini' | 'custom_ml' | 'hybrid';
 
 export function maskApiKey(key: string): string {
   const trimmed = key.trim();
@@ -94,4 +97,61 @@ export async function resolveGeminiConfigStatus(): Promise<{
     maskedKey: null,
     key: '',
   };
+}
+
+export async function resolveMlProviderConfig(): Promise<{
+  provider: ScannerProviderMode;
+  customMlEndpoint: string;
+}> {
+  const envEndpoint = (process.env.CUSTOM_ML_ENDPOINT || '').trim();
+  const envProvider = (process.env.SCANNER_PROVIDER || '').trim() as ScannerProviderMode;
+
+  try {
+    await ensureScannerSchema();
+    const rows = await prisma.appSetting.findMany({
+      where: { key: { in: [CUSTOM_ML_ENDPOINT_KEY, SCANNER_PROVIDER_KEY] } },
+      select: { key: true, value: true },
+    });
+    const map = new Map<string, string>(rows.map((r) => [r.key, r.value]));
+    const endpoint = envEndpoint || (map.get(CUSTOM_ML_ENDPOINT_KEY) || '').trim();
+    const dbProvider = (map.get(SCANNER_PROVIDER_KEY) || '').trim() as ScannerProviderMode;
+    const provider: ScannerProviderMode =
+      ['gemini', 'custom_ml', 'hybrid'].includes(envProvider)
+        ? envProvider
+        : ['gemini', 'custom_ml', 'hybrid'].includes(dbProvider)
+        ? dbProvider
+        : 'gemini';
+    return { provider, customMlEndpoint: endpoint };
+  } catch {
+    return {
+      provider: ['gemini', 'custom_ml', 'hybrid'].includes(envProvider) ? envProvider : 'gemini',
+      customMlEndpoint: envEndpoint,
+    };
+  }
+}
+
+export async function saveMlProviderConfig(params: {
+  provider?: ScannerProviderMode;
+  customMlEndpoint?: string;
+}): Promise<void> {
+  await ensureScannerSchema();
+  if (params.provider && ['gemini', 'custom_ml', 'hybrid'].includes(params.provider)) {
+    await prisma.appSetting.upsert({
+      where: { key: SCANNER_PROVIDER_KEY },
+      update: { value: params.provider },
+      create: { key: SCANNER_PROVIDER_KEY, value: params.provider },
+    });
+  }
+  if (typeof params.customMlEndpoint === 'string') {
+    const trimmed = params.customMlEndpoint.trim();
+    if (trimmed) {
+      await prisma.appSetting.upsert({
+        where: { key: CUSTOM_ML_ENDPOINT_KEY },
+        update: { value: trimmed },
+        create: { key: CUSTOM_ML_ENDPOINT_KEY, value: trimmed },
+      });
+    } else {
+      await prisma.appSetting.deleteMany({ where: { key: CUSTOM_ML_ENDPOINT_KEY } });
+    }
+  }
 }

@@ -22,6 +22,7 @@ const upload = (0, multer_1.default)({
     limits: { fileSize: 5 * 1024 * 1024 } // 5MB limit
 });
 router.use(authMiddleware_1.protect, authMiddleware_1.authorizeAdmin);
+router.get('/stock-logs', productController_1.getStockLogs);
 router.route('/')
     .get(productController_1.getProducts)
     .post(productController_1.createProduct);

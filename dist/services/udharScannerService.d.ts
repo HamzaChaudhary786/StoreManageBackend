@@ -75,6 +75,12 @@ export interface AnalyzeResult {
     model: string;
     savedToServer?: boolean;
     detectedLanguages: string[];
+    aiSnapshot?: {
+        provider: string;
+        modelUsed: string;
+        detectedLanguages: string[];
+        entries: any[];
+    };
     pageType: string;
     pageHeaderCustomer: {
         customerName: string;

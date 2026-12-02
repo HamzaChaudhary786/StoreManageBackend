@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.updateCustomer = exports.deleteCustomerKhataPhoto = exports.uploadCustomerKhataPhotos = exports.getCustomerKhataPhotos = exports.deleteCustomer = exports.updateUdharTransactionMeta = exports.updateUdharItemPrice = exports.revertTransaction = exports.paySpecificTransaction = exports.payUdhar = exports.addUdharTransaction = exports.createCustomer = exports.getCustomerById = exports.getCustomers = void 0;
+exports.updateCustomer = exports.deleteCustomerKhataPhoto = exports.uploadCustomerKhataPhotos = exports.getCustomerKhataPhotoImage = exports.getCustomerKhataPhotos = exports.deleteCustomer = exports.updateUdharTransactionMeta = exports.updateUdharItemPrice = exports.revertTransaction = exports.paySpecificTransaction = exports.payUdhar = exports.addUdharTransaction = exports.createCustomer = exports.getCustomerById = exports.getCustomers = void 0;
 const prisma_1 = require("../lib/prisma");
 const ensureScannerSchema_1 = require("../lib/ensureScannerSchema");
 const khataPhotoHelper_1 = require("../lib/khataPhotoHelper");
@@ -126,14 +126,20 @@ exports.createCustomer = (0, catchAsync_1.catchAsync)(async (req, res) => {
 });
 exports.addUdharTransaction = (0, catchAsync_1.catchAsync)(async (req, res) => {
     await (0, ensureScannerSchema_1.ensureScannerSchema)();
-    const { customerId, items, description, paidAmount = 0, transactionDate, takenBy } = req.body;
-    let totalAmount = 0;
+    const { customerId, items, description, paidAmount = 0, transactionDate, takenBy, discount: rawDiscount = 0 } = req.body;
+    if (!customerId || !Array.isArray(items) || items.length === 0) {
+        res.status(400);
+        throw new Error('Customer and at least one item are required');
+    }
+    let subtotal = 0;
     for (const item of items) {
         if (!item.isPriceMissing) {
-            totalAmount += item.quantity * item.priceAtTime;
+            subtotal += (Number(item.quantity) || 0) * (Number(item.priceAtTime) || 0);
         }
     }
-    const remainingAmount = totalAmount - paidAmount;
+    const safeDiscount = Math.min(subtotal, Math.max(0, Number(rawDiscount) || 0));
+    const totalAmount = Math.max(0, subtotal - safeDiscount);
+    const remainingAmount = totalAmount - (Number(paidAmount) || 0);
     const parsedTxDate = transactionDate ? new Date(transactionDate) : new Date();
     const hasMissingPrice = items.some((i) => Boolean(i.isPriceMissing));
     const transaction = await prisma_1.prisma.$transaction(async (tx) => {
@@ -142,6 +148,7 @@ exports.addUdharTransaction = (0, catchAsync_1.catchAsync)(async (req, res) => {
             data: {
                 customerId,
                 totalAmount,
+                discount: safeDiscount,
                 description,
                 transactionDate: Number.isNaN(parsedTxDate.getTime()) ? new Date() : parsedTxDate,
                 takenBy: takenBy ? String(takenBy).trim() : null,
@@ -455,13 +462,15 @@ exports.deleteCustomer = (0, catchAsync_1.catchAsync)(async (req, res) => {
 exports.getCustomerKhataPhotos = (0, catchAsync_1.catchAsync)(async (req, res) => {
     await (0, ensureScannerSchema_1.ensureScannerSchema)();
     const customerId = req.params.id;
+    const light = req.query.light === '1' || req.query.light === 'true';
     const photos = await prisma_1.prisma.customerKhataPhoto.findMany({
         where: { customerId },
         select: {
             id: true,
             customerId: true,
-            imageData: true,
+            ...(light ? {} : { imageData: true }),
             mimeType: true,
+            imageHash: true,
             pageLabel: true,
             rawTranscript: true,
             createdAt: true,
@@ -469,7 +478,35 @@ exports.getCustomerKhataPhotos = (0, catchAsync_1.catchAsync)(async (req, res) =
         },
         orderBy: { createdAt: 'desc' }
     });
-    res.json(photos);
+    res.setHeader('Cache-Control', 'private, max-age=15, stale-while-revalidate=60');
+    res.json(photos.map((p) => ({
+        ...p,
+        imageUrl: `/customers/khata-photos/${p.id}/image`,
+    })));
+});
+exports.getCustomerKhataPhotoImage = (0, catchAsync_1.catchAsync)(async (req, res) => {
+    await (0, ensureScannerSchema_1.ensureScannerSchema)();
+    const photoId = req.params.photoId;
+    const meta = await prisma_1.prisma.customerKhataPhoto.findUnique({
+        where: { id: photoId },
+        select: { id: true, imageHash: true, mimeType: true, imageData: true }
+    });
+    if (!meta) {
+        res.status(404);
+        throw new Error('Khata photo not found');
+    }
+    const etag = `"${meta.imageHash}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    if (req.headers['if-none-match'] === etag) {
+        res.status(304).end();
+        return;
+    }
+    const base64Clean = String(meta.imageData || '').replace(/^data:[^;]+;base64,/, '').trim();
+    const buf = Buffer.from(base64Clean, 'base64');
+    res.setHeader('Content-Type', meta.mimeType || 'image/jpeg');
+    res.setHeader('Content-Length', buf.byteLength);
+    res.status(200).send(buf);
 });
 exports.uploadCustomerKhataPhotos = (0, catchAsync_1.catchAsync)(async (req, res) => {
     await (0, ensureScannerSchema_1.ensureScannerSchema)();

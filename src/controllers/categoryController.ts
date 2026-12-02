@@ -12,6 +12,7 @@ export const getCategories = catchAsync(async (req: Request, res: Response) => {
     },
     orderBy: { name: 'asc' }
   });
+  res.setHeader('Cache-Control', 'private, max-age=15, stale-while-revalidate=60');
   res.json(categories);
 });
 

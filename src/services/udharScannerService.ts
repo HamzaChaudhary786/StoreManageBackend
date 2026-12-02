@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { prisma } from '../lib/prisma';
-import { resolveGeminiConfigStatus, saveStoredGeminiKey } from '../lib/scannerConfig';
+import { resolveGeminiConfigStatus, resolveMlProviderConfig, saveStoredGeminiKey } from '../lib/scannerConfig';
 import {
   cleanBase64Data,
   computeImageHash,
@@ -94,6 +94,12 @@ export interface AnalyzeResult {
   model: string;
   savedToServer?: boolean;
   detectedLanguages: string[];
+  aiSnapshot?: {
+    provider: string;
+    modelUsed: string;
+    detectedLanguages: string[];
+    entries: any[];
+  };
   pageType: string;
   pageHeaderCustomer: {
     customerName: string;
@@ -263,6 +269,19 @@ interface DbProduct {
   stock: number;
 }
 
+interface DbCustomerAlias {
+  customerId: string;
+  aliasName: string;
+  normalizedAlias: string;
+  relationHint: string | null;
+}
+
+interface DbProductAlias {
+  productId: string;
+  aliasName: string;
+  normalizedAlias: string;
+}
+
 function matchCustomer(
   entry: {
     matchedCustomerId?: string | null;
@@ -271,7 +290,8 @@ function matchCustomer(
     customerPhone?: string | null;
   },
   customers: DbCustomer[],
-  targetCustomer: DbCustomer | null
+  targetCustomer: DbCustomer | null,
+  aliases: DbCustomerAlias[] = []
 ): { customer: DbCustomer | null; reason: string } {
   if (targetCustomer) {
     // When user locked onto a specific customer, check if the line explicitly names a completely different known customer
@@ -309,6 +329,23 @@ function matchCustomer(
   for (const cand of candidates) {
     const exact = customers.find((c) => c.name.trim().toLowerCase() === cand.toLowerCase());
     if (exact) return { customer: exact, reason: 'Exact Name Match' };
+  }
+
+  // 3b. Learned Khata Alias match (nicknames & family relation aliases)
+  for (const cand of candidates) {
+    const candNorm = transliterateRomanPhonetic(cand) || cand.toLowerCase();
+    const aliasHit = aliases.find(
+      (a) => a.normalizedAlias === candNorm || a.aliasName.trim().toLowerCase() === cand.toLowerCase()
+    );
+    if (aliasHit) {
+      const aliasCust = customers.find((c) => c.id === aliasHit.customerId);
+      if (aliasCust) {
+        return {
+          customer: aliasCust,
+          reason: aliasHit.relationHint ? `Learned Alias (${aliasHit.relationHint})` : 'Learned Khata Alias',
+        };
+      }
+    }
   }
 
   // 4. Phonetic / Roman-Urdu normalized match
@@ -360,7 +397,8 @@ function matchProduct(
     itemName?: string;
     itemNameEnglish?: string;
   },
-  products: DbProduct[]
+  products: DbProduct[],
+  productAliases: DbProductAlias[] = []
 ): DbProduct | null {
   if (item.matchedProductId) {
     const byId = products.find((p) => p.id === item.matchedProductId);
@@ -377,6 +415,18 @@ function matchProduct(
   for (const n of names) {
     const exact = products.find((p) => p.name.trim().toLowerCase() === n);
     if (exact) return exact;
+  }
+
+  // Learned shop item shorthand alias lookup
+  for (const n of names) {
+    const norm = normalizeDigits(n).toLowerCase().trim();
+    const aliasHit = productAliases.find(
+      (a) => a.normalizedAlias === norm || a.aliasName.trim().toLowerCase() === n
+    );
+    if (aliasHit) {
+      const matched = products.find((p) => p.id === aliasHit.productId);
+      if (matched) return matched;
+    }
   }
 
   // Bilingual token & synonym match
@@ -579,6 +629,8 @@ function buildPrompt(params: {
   targetCustomer: DbCustomer | null;
   customers: DbCustomer[];
   products: DbProduct[];
+  customerAliases?: DbCustomerAlias[];
+  productAliases?: DbProductAlias[];
 }): string {
   const customerListText = params.customers
     .slice(0, 250)
@@ -588,6 +640,16 @@ function buildPrompt(params: {
   const productListText = params.products
     .slice(0, 300)
     .map((p) => `${p.id}|${p.name}|${p.unit}|${p.salePrice}`)
+    .join('\n');
+
+  const custAliasText = (params.customerAliases || [])
+    .slice(0, 40)
+    .map((a) => `${a.aliasName} -> customerId:${a.customerId}${a.relationHint ? ` (${a.relationHint})` : ''}`)
+    .join('\n');
+
+  const prodAliasText = (params.productAliases || [])
+    .slice(0, 40)
+    .map((a) => `${a.aliasName} -> productId:${a.productId}`)
     .join('\n');
 
   return `You are an expert OCR & ledger digitization engine for a Pakistani / South Asian grocery & general store Udhar (credit khata) book.
@@ -646,6 +708,8 @@ ${customerListText || '(none)'}
 EXISTING PRODUCTS IN DATABASE (id|name|unit|salePrice):
 ${productListText || '(none)'}
 
+${custAliasText ? `LEARNED SHOP CUSTOMER & FAMILY ALIASES:\n${custAliasText}\n` : ''}
+${prodAliasText ? `LEARNED SHOP ITEM SHORTHAND:\n${prodAliasText}\n` : ''}
 Return strictly valid JSON matching the requested schema. Include accurate imageIndex (0-based) for every entry.`;
 }
 
@@ -660,9 +724,13 @@ export async function analyzeUdharImages(
   }
 
   const providedKey = (options.apiKey || '').trim();
-  const configStatus = providedKey ? null : await resolveGeminiConfigStatus();
+  const [configStatus, mlConfig] = await Promise.all([
+    providedKey ? Promise.resolve(null) : resolveGeminiConfigStatus(),
+    resolveMlProviderConfig(),
+  ]);
   const apiKey = providedKey || configStatus?.key || '';
-  if (!apiKey) {
+  const hasCustomMl = mlConfig.provider !== 'gemini' && Boolean(mlConfig.customMlEndpoint);
+  if (!apiKey && !hasCustomMl) {
     const err: any = new Error(
       'Gemini API Key is not configured yet. Save it once in Scanner settings (or set GEMINI_API_KEY on backend) and it will stay saved across Web & Mobile.'
     );
@@ -674,7 +742,7 @@ export async function analyzeUdharImages(
   const todayIso = new Date().toISOString().slice(0, 10);
   const defaultDateParsed = parseIsoDateOrFallback(options.defaultDate, todayIso);
 
-  const [customers, products] = await Promise.all([
+  const [customers, products, customerAliases, productAliases] = await Promise.all([
     prisma.customer.findMany({
       select: { id: true, name: true, phone: true, address: true },
       orderBy: { name: 'asc' },
@@ -683,6 +751,16 @@ export async function analyzeUdharImages(
       select: { id: true, name: true, sku: true, salePrice: true, unit: true, stock: true },
       orderBy: { name: 'asc' },
     }),
+    prisma.customerAlias.findMany({
+      select: { customerId: true, aliasName: true, normalizedAlias: true, relationHint: true },
+      orderBy: { usageCount: 'desc' },
+      take: 100,
+    }).catch(() => []),
+    prisma.productAlias.findMany({
+      select: { productId: true, aliasName: true, normalizedAlias: true },
+      orderBy: { usageCount: 'desc' },
+      take: 100,
+    }).catch(() => []),
   ]);
 
   const targetCustomer = options.targetCustomerId
@@ -806,6 +884,8 @@ export async function analyzeUdharImages(
     targetCustomer,
     customers,
     products,
+    customerAliases,
+    productAliases,
   });
 
   const parts: any[] = [{ text: prompt }];
@@ -831,81 +911,125 @@ export async function analyzeUdharImages(
     },
   };
 
-  let rawResponse: any = null;
+  let usedProvider: 'gemini' | 'custom_ml' = 'gemini';
+  let parsed: any = null;
   let usedModel = DEFAULT_MODELS[0]!;
   let lastError: any = null;
 
-  const uniqueModels = Array.from(new Set(DEFAULT_MODELS));
-  for (const model of uniqueModels) {
+  // 1. Try custom fine-tuned Khata ML model first when configured ('custom_ml' or 'hybrid')
+  if (hasCustomMl && mlConfig.customMlEndpoint) {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-      const res = await axios.post(url, requestBody, {
-        headers: {
-          'Content-Type': 'application/json',
-          'X-goog-api-key': apiKey,
-        },
-        timeout: 25000,
+      const mlPayload = {
+        images: imagesToScanIndices.map((idx) => ({
+          imageIndex: idx,
+          mimeType: images[idx]!.mimeType || 'image/jpeg',
+          base64: cleanBase64Data(images[idx]!.base64),
+        })),
+        prompt,
+        schema: SCAN_RESPONSE_SCHEMA,
+        defaultDate: defaultDateParsed.iso,
+        languageHint: options.languageHint || 'auto',
+      };
+      const mlRes = await axios.post(`${mlConfig.customMlEndpoint.replace(/\/+$/, '')}/analyze`, mlPayload, {
+        timeout: 22000,
       });
-      rawResponse = res.data;
-      usedModel = model;
-      break;
-    } catch (err: any) {
-      lastError = err;
-      const status = err?.response?.status;
-      const msg = String(err?.response?.data?.error?.message || err.message || '');
-      const lower = msg.toLowerCase();
+      const rawContent = mlRes.data?.choices?.[0]?.message?.content;
+      const candidate =
+        typeof rawContent === 'string'
+          ? JSON.parse(rawContent.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim())
+          : mlRes.data;
 
-      if (status === 400 && (lower.includes('api key') || lower.includes('api_key_invalid'))) {
-        const keyErr: any = new Error('Invalid Gemini API key. Please check your GEMINI_API_KEY.');
-        keyErr.statusCode = 400;
-        throw keyErr;
+      if (candidate && Array.isArray(candidate.entries)) {
+        const allLowConfidence =
+          candidate.entries.length > 0 && candidate.entries.every((e: any) => e.confidence === 'low');
+        if (!(mlConfig.provider === 'hybrid' && apiKey && (candidate.entries.length === 0 || allLowConfidence))) {
+          parsed = candidate;
+          usedProvider = 'custom_ml';
+          usedModel = String(mlRes.data?.model || 'khata-qwen2.5-vl');
+        }
       }
-      if (status === 403 || status === 401) {
-        const authErr: any = new Error(`Gemini API authentication failed: ${msg}`);
-        authErr.statusCode = status;
-        throw authErr;
+    } catch (mlErr: any) {
+      if (mlConfig.provider === 'custom_ml' && !apiKey) {
+        throw new Error(`Custom ML scanner endpoint failed: ${mlErr?.message || 'unreachable'}`);
       }
-
-      // Fall back to the next working model on deprecation, 404, temporary 503 high demand, 429 rate limit, or timeout
-      if (
-        status === 404 ||
-        status === 503 ||
-        status === 500 ||
-        status === 429 ||
-        err?.code === 'ECONNABORTED' ||
-        lower.includes('not found') ||
-        lower.includes('no longer available') ||
-        lower.includes('high demand')
-      ) {
-        continue;
-      }
-
-      const apiErr: any = new Error(`Gemini Vision scan failed: ${msg}`);
-      apiErr.statusCode = status || 502;
-      throw apiErr;
+      // Fall back smoothly to Gemini in 'hybrid' or when Gemini key is available
     }
   }
 
-  if (!rawResponse) {
-    const finalStatus = lastError?.response?.status;
-    const finalMsg = lastError?.response?.data?.error?.message || lastError?.message || 'Unknown error';
-    const failErr: any = new Error(`Gemini Vision failed across models: ${finalMsg}`);
-    failErr.statusCode = finalStatus === 429 ? 429 : finalStatus === 503 ? 503 : 502;
-    throw failErr;
-  }
+  // 2. Call Gemini Vision chain if Custom ML did not finalize output
+  if (!parsed && apiKey) {
+    let rawResponse: any = null;
+    const uniqueModels = Array.from(new Set(DEFAULT_MODELS));
+    for (const model of uniqueModels) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        const res = await axios.post(url, requestBody, {
+          headers: {
+            'Content-Type': 'application/json',
+            'X-goog-api-key': apiKey,
+          },
+          timeout: 25000,
+        });
+        rawResponse = res.data;
+        usedModel = model;
+        break;
+      } catch (err: any) {
+        lastError = err;
+        const status = err?.response?.status;
+        const msg = String(err?.response?.data?.error?.message || err.message || '');
+        const lower = msg.toLowerCase();
 
-  const candidateText: string | undefined = rawResponse?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!candidateText) {
-    const finishReason = rawResponse?.candidates?.[0]?.finishReason;
-    throw new Error(`No OCR output returned by Gemini (reason: ${finishReason || 'empty response'}).`);
-  }
+        if (status === 400 && (lower.includes('api key') || lower.includes('api_key_invalid'))) {
+          const keyErr: any = new Error('Invalid Gemini API key. Please check your GEMINI_API_KEY.');
+          keyErr.statusCode = 400;
+          throw keyErr;
+        }
+        if (status === 403 || status === 401) {
+          const authErr: any = new Error(`Gemini API authentication failed: ${msg}`);
+          authErr.statusCode = status;
+          throw authErr;
+        }
 
-  let parsed: any;
-  try {
-    const cleaned = candidateText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-    parsed = JSON.parse(cleaned);
-  } catch (e) {
-    throw new Error('Failed to parse structured JSON from Gemini OCR response.');
+        // Fall back to the next working model on deprecation, 404, temporary 503 high demand, 429 rate limit, or timeout
+        if (
+          status === 404 ||
+          status === 503 ||
+          status === 500 ||
+          status === 429 ||
+          err?.code === 'ECONNABORTED' ||
+          lower.includes('not found') ||
+          lower.includes('no longer available') ||
+          lower.includes('high demand')
+        ) {
+          continue;
+        }
+
+        const apiErr: any = new Error(`Gemini Vision scan failed: ${msg}`);
+        apiErr.statusCode = status || 502;
+        throw apiErr;
+      }
+    }
+
+    if (!rawResponse) {
+      const finalStatus = lastError?.response?.status;
+      const finalMsg = lastError?.response?.data?.error?.message || lastError?.message || 'Unknown error';
+      const failErr: any = new Error(`Gemini Vision failed across models: ${finalMsg}`);
+      failErr.statusCode = finalStatus === 429 ? 429 : finalStatus === 503 ? 503 : 502;
+      throw failErr;
+    }
+
+    const candidateText: string | undefined = rawResponse?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!candidateText) {
+      const finishReason = rawResponse?.candidates?.[0]?.finishReason;
+      throw new Error(`No OCR output returned by Gemini (reason: ${finishReason || 'empty response'}).`);
+    }
+
+    try {
+      const cleaned = candidateText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+      parsed = JSON.parse(cleaned);
+    } catch {
+      throw new Error('Failed to parse structured JSON from Gemini OCR response.');
+    }
   }
 
   // If the user passed a working key in the request and backend has no env key, persist it once in DB
@@ -924,7 +1048,7 @@ export async function analyzeUdharImages(
   // Resolve header customer if available
   let pageHeaderCustomer: AnalyzeResult['pageHeaderCustomer'] = null;
   if (parsed?.pageHeaderCustomer?.customerName) {
-    const headerMatch = matchCustomer(parsed.pageHeaderCustomer, customers, targetCustomer);
+    const headerMatch = matchCustomer(parsed.pageHeaderCustomer, customers, targetCustomer, customerAliases);
     pageHeaderCustomer = {
       customerName: parsed.pageHeaderCustomer.customerName,
       customerNameRoman: parsed.pageHeaderCustomer.customerNameRoman || parsed.pageHeaderCustomer.customerName,
@@ -984,7 +1108,7 @@ export async function analyzeUdharImages(
       entry.date,
       defaultDateParsed.iso
     );
-    const custMatch = matchCustomer(entry, customers, targetCustomer);
+    const custMatch = matchCustomer(entry, customers, targetCustomer, customerAliases);
     const isStruck = Boolean(entry.isStruckThrough);
     const entryType: 'UDHAR' | 'PAYMENT' = entry.entryType === 'PAYMENT' ? 'PAYMENT' : 'UDHAR';
 
@@ -995,7 +1119,7 @@ export async function analyzeUdharImages(
         : null;
 
     const processedItems: ProcessedScanItem[] = rawItems.map((it, itemIdx) => {
-      const matchedProd = matchProduct(it, products);
+      const matchedProd = matchProduct(it, products, productAliases);
       const { quantity, unit } = normalizeQuantityAndUnit(
         Number(it.quantity),
         String(it.unit || 'pcs'),
@@ -1263,11 +1387,19 @@ export async function analyzeUdharImages(
     .filter((e) => e.entryType === 'PAYMENT' && !e.isStruckThrough)
     .reduce((sum, e) => sum + (e.paymentAmount || 0), 0);
 
+  const detectedLanguages = Array.isArray(parsed?.detectedLanguages) ? parsed.detectedLanguages : [];
+
   return {
-    provider: 'gemini',
+    provider: usedProvider,
     model: usedModel,
     ...(savedToServer ? { savedToServer: true } : {}),
-    detectedLanguages: Array.isArray(parsed?.detectedLanguages) ? parsed.detectedLanguages : [],
+    detectedLanguages,
+    aiSnapshot: {
+      provider: usedProvider,
+      modelUsed: usedModel,
+      detectedLanguages,
+      entries: rawEntries,
+    },
     pageType: parsed?.pageType || 'MIXED',
     pageHeaderCustomer,
     imageAnalyses,

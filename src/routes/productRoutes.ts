@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getProducts, getProductById, createProduct, updateProduct, deleteProduct, updateStock, bulkImportProducts, switchCategory, bulkCSVUpload } from '../controllers/productController';
+import { getProducts, getProductById, createProduct, updateProduct, deleteProduct, updateStock, bulkImportProducts, switchCategory, bulkCSVUpload, getStockLogs } from '../controllers/productController';
 import { protect, authorizeAdmin } from '../middlewares/authMiddleware';
 import multer from 'multer';
 import path from 'path';
@@ -20,6 +20,8 @@ const upload = multer({
 });
 
 router.use(protect, authorizeAdmin);
+
+router.get('/stock-logs', getStockLogs);
 
 router.route('/')
   .get(getProducts)

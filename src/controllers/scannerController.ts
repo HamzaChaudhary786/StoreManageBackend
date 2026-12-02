@@ -7,6 +7,9 @@ import {
   resolveGeminiConfigStatus,
   saveStoredGeminiKey,
   deleteStoredGeminiKey,
+  resolveMlProviderConfig,
+  saveMlProviderConfig,
+  ScannerProviderMode,
 } from '../lib/scannerConfig';
 import {
   cleanBase64Data,
@@ -20,30 +23,52 @@ import { catchAsync } from '../utils/catchAsync';
 import { analyzeUdharImages, ScannedImageInput } from '../services/udharScannerService';
 
 export const getScannerStatus = catchAsync(async (_req: Request, res: Response) => {
-  const status = await resolveGeminiConfigStatus();
+  const [status, ml] = await Promise.all([resolveGeminiConfigStatus(), resolveMlProviderConfig()]);
   res.json({
-    configured: status.configured,
+    configured: status.configured || (ml.provider === 'custom_ml' && Boolean(ml.customMlEndpoint)),
     source: status.source,
     maskedKey: status.maskedKey,
     provider: 'gemini',
+    mlProvider: ml.provider,
+    customMlConfigured: Boolean(ml.customMlEndpoint),
     model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
   });
 });
 
 export const saveScannerConfig = catchAsync(async (req: Request, res: Response) => {
   const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
-  if (!apiKey) {
+  const mlProvider = ['gemini', 'custom_ml', 'hybrid'].includes(req.body?.mlProvider)
+    ? (req.body.mlProvider as ScannerProviderMode)
+    : undefined;
+  const customMlEndpoint =
+    typeof req.body?.customMlEndpoint === 'string' ? req.body.customMlEndpoint : undefined;
+
+  if (!apiKey && !mlProvider && customMlEndpoint === undefined) {
     res.status(400);
-    throw new Error('Please enter a valid Gemini API key.');
+    throw new Error('Please enter a valid Gemini API key or ML provider configuration.');
   }
-  const { maskedKey } = await saveStoredGeminiKey(apiKey);
+
+  let maskedKey: string | null = null;
+  if (apiKey) {
+    maskedKey = (await saveStoredGeminiKey(apiKey)).maskedKey;
+  }
+  if (mlProvider || customMlEndpoint !== undefined) {
+    await saveMlProviderConfig({
+      ...(mlProvider ? { provider: mlProvider } : {}),
+      ...(customMlEndpoint !== undefined ? { customMlEndpoint } : {}),
+    });
+  }
+
+  const [status, ml] = await Promise.all([resolveGeminiConfigStatus(), resolveMlProviderConfig()]);
   res.json({
-    configured: true,
-    source: process.env.GEMINI_API_KEY?.trim() ? 'env' : 'database',
-    maskedKey,
+    configured: status.configured || (ml.provider === 'custom_ml' && Boolean(ml.customMlEndpoint)),
+    source: status.source,
+    maskedKey: maskedKey ?? status.maskedKey,
     provider: 'gemini',
+    mlProvider: ml.provider,
+    customMlConfigured: Boolean(ml.customMlEndpoint),
     model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
-    message: 'Gemini API key saved permanently on backend!',
+    message: 'Scanner configuration saved permanently on backend!',
   });
 });
 
@@ -530,13 +555,173 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
         savedPhotosCount,
         reusedExistingPhotosCount,
         skippedDuplicateEntriesCount,
+        primaryPhotoId: Array.from(savedPhotoCache.values())[0] || null,
+        resolvedCustomerPairs: resolvedEntries.map((r) => ({ customerId: r.customerId, entry: r.entry })),
       };
     },
     { timeout: 30000, maxWait: 10000 }
   );
 
+  // Non-blocking Active Learning Dataset Flywheel + Shop Alias Learning
+  try {
+    if (summary.createdTransactions > 0 || summary.createdPayments > 0) {
+      const aiSnapshot = req.body?.aiSnapshot;
+      const aiEntries = Array.isArray(aiSnapshot?.entries) ? aiSnapshot.entries : [];
+      let fieldCount = 0;
+      let editedFieldCount = 0;
+
+      for (let i = 0; i < activeEntries.length; i++) {
+        const finalE = activeEntries[i];
+        const aiE = aiEntries[i];
+        fieldCount += 4;
+        if (aiE) {
+          if (String(aiE.customerName || '').trim() !== String(finalE.customerName || '').trim()) editedFieldCount++;
+          if (String(aiE.date || '') !== String(finalE.date || '')) editedFieldCount++;
+          if (String(aiE.takenBy || '').trim() !== String(finalE.takenBy || '').trim()) editedFieldCount++;
+          const aiSum = Array.isArray(aiE.items)
+            ? aiE.items.reduce((s: number, it: any) => s + (Number(it.totalPrice) || 0), 0)
+            : Number(aiE.paymentAmount) || 0;
+          const finalSum = Array.isArray(finalE.items)
+            ? finalE.items.reduce((s: number, it: any) => s + (Number(it.totalPrice) || 0), 0)
+            : Number(finalE.paymentAmount) || 0;
+          if (Math.abs(aiSum - finalSum) > 0.5) editedFieldCount++;
+        }
+      }
+
+      const correctionRate = fieldCount > 0 ? Number((editedFieldCount / fieldCount).toFixed(4)) : 0;
+
+      await prisma.udharScanDataset.create({
+        data: {
+          photoId: summary.primaryPhotoId,
+          customerId: summary.touchedCustomerIds[0] || null,
+          modelUsed: String(aiSnapshot?.modelUsed || process.env.GEMINI_MODEL || 'gemini-3.8-flash'),
+          provider: String(aiSnapshot?.provider || 'gemini'),
+          detectedLanguages: Array.isArray(aiSnapshot?.detectedLanguages)
+            ? aiSnapshot.detectedLanguages.join(',')
+            : null,
+          aiRawOutputJson: JSON.stringify(aiEntries),
+          humanFinalJson: JSON.stringify(activeEntries),
+          correctionRate,
+          fieldCount,
+          editedFieldCount,
+        },
+      });
+
+      // Learn shop aliases silently for future customer & product recognition
+      for (const pair of summary.resolvedCustomerPairs) {
+        const { customerId, entry } = pair;
+        const custAliasRaw = String(entry.customerName || '').trim();
+        const custNorm = normalizeTextForDedupe(custAliasRaw);
+        if (custNorm && entry.matchedCustomerName && custAliasRaw.toLowerCase() !== String(entry.matchedCustomerName).trim().toLowerCase()) {
+          await prisma.customerAlias.upsert({
+            where: { customerId_normalizedAlias: { customerId, normalizedAlias: custNorm } },
+            update: { usageCount: { increment: 1 } },
+            create: { customerId, aliasName: custAliasRaw, normalizedAlias: custNorm, relationHint: 'nickname' },
+          }).catch(() => {});
+        }
+        const takenRaw = String(entry.takenBy || '').trim();
+        const takenNorm = normalizeTextForDedupe(takenRaw);
+        if (takenNorm && takenRaw.length >= 2) {
+          await prisma.customerAlias.upsert({
+            where: { customerId_normalizedAlias: { customerId, normalizedAlias: takenNorm } },
+            update: { usageCount: { increment: 1 } },
+            create: { customerId, aliasName: takenRaw, normalizedAlias: takenNorm, relationHint: 'messenger' },
+          }).catch(() => {});
+        }
+        if (Array.isArray(entry.items)) {
+          for (const it of entry.items) {
+            const productId = it?.matchedProductId ? String(it.matchedProductId) : '';
+            const aliasName = String(it?.itemName || '').trim();
+            const normItem = normalizeTextForDedupe(aliasName);
+            if (productId && normItem && aliasName.length >= 2) {
+              await prisma.productAlias.upsert({
+                where: { productId_normalizedAlias: { productId, normalizedAlias: normItem } },
+                update: { usageCount: { increment: 1 } },
+                create: { productId, aliasName, normalizedAlias: normItem },
+              }).catch(() => {});
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Never fail commit if ML dataset logging has an edge error
+  }
+
+  const { primaryPhotoId: _omitPhoto, resolvedCustomerPairs: _omitPairs, ...publicSummary } = summary;
   res.status(201).json({
     message: 'Scanned Udhar entries added to Khata successfully',
-    ...summary,
+    ...publicSummary,
+  });
+});
+
+export const exportScannerDataset = catchAsync(async (req: Request, res: Response) => {
+  await ensureScannerSchema();
+  const limit = Math.min(1000, Math.max(1, parseInt(String(req.query.limit || '200'), 10) || 200));
+  const format = String(req.query.format || 'json').toLowerCase();
+  const includeImages = req.query.includeImages === '1' || req.query.includeImages === 'true';
+
+  const [samples, customerAliasesCount, productAliasesCount] = await Promise.all([
+    prisma.udharScanDataset.findMany({
+      where: { approvedForTraining: true },
+      orderBy: [{ correctionRate: 'desc' }, { createdAt: 'desc' }],
+      take: limit,
+    }),
+    prisma.customerAlias.count().catch(() => 0),
+    prisma.productAlias.count().catch(() => 0),
+  ]);
+
+  let photoMap = new Map<string, string>();
+  if (includeImages && samples.length > 0) {
+    const photoIds = samples.map((s) => s.photoId).filter((id): id is string => Boolean(id));
+    if (photoIds.length > 0) {
+      const photos = await prisma.customerKhataPhoto.findMany({
+        where: { id: { in: photoIds } },
+        select: { id: true, imageData: true },
+      });
+      photoMap = new Map(photos.map((p) => [p.id, p.imageData]));
+    }
+  }
+
+  if (format === 'jsonl') {
+    res.setHeader('Content-Type', 'application/x-ndjson');
+    res.setHeader('Content-Disposition', 'attachment; filename=udhar_khata_dataset.jsonl');
+    const lines = samples.map((s) =>
+      JSON.stringify({
+        id: s.id,
+        photoId: s.photoId,
+        imageUrl: s.photoId ? `/api/customers/khata-photos/${s.photoId}/image` : null,
+        ...(includeImages && s.photoId && photoMap.has(s.photoId) ? { imageData: photoMap.get(s.photoId) } : {}),
+        modelUsed: s.modelUsed,
+        provider: s.provider,
+        detectedLanguages: s.detectedLanguages,
+        correctionRate: s.correctionRate,
+        messages: [
+          {
+            role: 'user',
+            content: 'Extract all Pakistani grocery store Udhar Khata entries into strict JSON (date, customerName, takenBy, items, totalPrice, isPriceMissing).',
+          },
+          {
+            role: 'assistant',
+            content: s.humanFinalJson,
+          },
+        ],
+      })
+    );
+    res.send(lines.join('\n'));
+    return;
+  }
+
+  const avgCorrectionRate =
+    samples.length > 0
+      ? Number((samples.reduce((sum, s) => sum + s.correctionRate, 0) / samples.length).toFixed(4))
+      : 0;
+
+  res.json({
+    totalSamples: samples.length,
+    avgCorrectionRate,
+    customerAliasesCount,
+    productAliasesCount,
+    samples,
   });
 });
