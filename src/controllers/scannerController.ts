@@ -20,7 +20,11 @@ import {
   normalizeTextForDedupe,
 } from '../lib/khataDedupe';
 import { catchAsync } from '../utils/catchAsync';
-import { analyzeUdharImages, ScannedImageInput } from '../services/udharScannerService';
+import {
+  analyzeUdharImages,
+  evaluateProductMatchCompatibility,
+  ScannedImageInput,
+} from '../services/udharScannerService';
 
 export const getScannerStatus = catchAsync(async (_req: Request, res: Response) => {
   const [status, ml] = await Promise.all([resolveGeminiConfigStatus(), resolveMlProviderConfig()]);
@@ -618,8 +622,25 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
       });
 
       // Learn shop aliases silently for future customer & product recognition
+      const linkedProdIds = new Set<string>();
       for (const pair of summary.resolvedCustomerPairs) {
+        for (const it of pair.entry?.items || []) {
+          if (it?.matchedProductId) linkedProdIds.add(String(it.matchedProductId));
+        }
+      }
+      const linkedProds = linkedProdIds.size > 0
+        ? await prisma.product.findMany({
+            where: { id: { in: Array.from(linkedProdIds) } },
+            select: { id: true, name: true },
+          }).catch(() => [])
+        : [];
+      const linkedProdMap = new Map<string, string>(linkedProds.map((p: any) => [p.id, p.name]));
+
+      for (let pairIdx = 0; pairIdx < summary.resolvedCustomerPairs.length; pairIdx++) {
+        const pair = summary.resolvedCustomerPairs[pairIdx];
+        if (!pair) continue;
         const { customerId, entry } = pair;
+        const aiEntry = aiEntries[pairIdx];
         const custAliasRaw = String(entry.customerName || '').trim();
         const custNorm = normalizeTextForDedupe(custAliasRaw);
         if (custNorm && entry.matchedCustomerName && custAliasRaw.toLowerCase() !== String(entry.matchedCustomerName).trim().toLowerCase()) {
@@ -639,11 +660,27 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
           }).catch(() => {});
         }
         if (Array.isArray(entry.items)) {
-          for (const it of entry.items) {
+          for (let itemIdx = 0; itemIdx < entry.items.length; itemIdx++) {
+            const it = entry.items[itemIdx];
             const productId = it?.matchedProductId ? String(it.matchedProductId) : '';
+            const prodName = productId ? linkedProdMap.get(productId) || '' : '';
             const aliasName = String(it?.itemName || '').trim();
             const normItem = normalizeTextForDedupe(aliasName);
-            if (productId && normItem && aliasName.length >= 2) {
+            const aiItem = Array.isArray(aiEntry?.items) ? aiEntry.items[itemIdx] : null;
+            const userChangedProduct = Boolean(aiItem && String(aiItem.matchedProductId || '') !== productId);
+            const compat = prodName
+              ? evaluateProductMatchCompatibility([aliasName, String(it?.itemNameEnglish || '')], prodName)
+              : { score: 0, hasBrandConflict: false };
+
+            // Only save ProductAlias if item safely matches OR user explicitly picked it without brand conflict
+            if (
+              productId &&
+              prodName &&
+              normItem &&
+              aliasName.length >= 2 &&
+              !compat.hasBrandConflict &&
+              (compat.score >= 0.72 || userChangedProduct)
+            ) {
               await prisma.productAlias.upsert({
                 where: { productId_normalizedAlias: { productId, normalizedAlias: normItem } },
                 update: { usageCount: { increment: 1 } },

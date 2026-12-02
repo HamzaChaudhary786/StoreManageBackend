@@ -309,7 +309,7 @@ export const paySpecificTransaction = catchAsync(async (req: Request, res: Respo
     });
 
     // 3. Log payment
-    const itemSummary = transaction.items.map((i: any) => i.product?.name || i.itemName || 'Item').join(', ');
+    const itemSummary = transaction.items.map((i: any) => i.itemName || i.product?.name || 'Item').join(', ');
     await tx.paymentLog.create({
       data: { 
         customerId: transaction.customerId, 

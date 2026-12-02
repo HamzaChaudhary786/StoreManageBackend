@@ -181,9 +181,9 @@ exports.getSalesReportData = (0, catchAsync_1.catchAsync)(async (req, res) => {
             customer: s.customer.name,
             total: s.totalAmount,
             profit: calcSaleProfit(s.items),
-            items: s.items.map((i) => `${i.product?.name || i.itemName || 'Item'} (${i.quantity} ${i.product?.unit || i.unit || 'pcs'})`).join(', '),
+            items: s.items.map((i) => `${i.itemName || i.product?.name || 'Item'} (${i.quantity} ${i.product?.unit || i.unit || 'pcs'})`).join(', '),
             itemDetails: s.items.map((i) => ({
-                name: i.product?.name || i.itemName || 'Item',
+                name: i.itemName || i.product?.name || 'Item',
                 quantity: i.quantity,
                 unit: i.product?.unit || i.unit || 'pcs',
                 price: i.priceAtTime,
@@ -246,7 +246,7 @@ exports.exportSalesReport = (0, catchAsync_1.catchAsync)(async (req, res) => {
     });
     // Udhar Sales
     udharSales.forEach((tx) => {
-        const itemDetails = tx.items.map((i) => `${i.product?.name || i.itemName || 'Item'} (${i.quantity} ${i.product?.unit || i.unit || 'pcs'})`).join(' | ');
+        const itemDetails = tx.items.map((i) => `${i.itemName || i.product?.name || 'Item'} (${i.quantity} ${i.product?.unit || i.unit || 'pcs'})`).join(' | ');
         sheet.addRow({
             date: (tx.transactionDate || tx.createdAt).toLocaleString(),
             type: 'UDHAR',

@@ -144,47 +144,72 @@ const DEFAULT_MODELS = [
   'gemini-3-flash-preview',
 ];
 
-// Bilingual dictionary for Pakistani Kiryana / General Store items (Urdu + Roman Urdu + English)
+// Bilingual dictionary strictly for same-item language equivalents (Urdu / Roman Urdu / English).
+// NEVER group different brands (Lipton vs Tapal vs Danedar) or varieties (Masoor vs Chana) together.
 const PRODUCT_SYNONYM_GROUPS: string[][] = [
   ['sugar', 'chini', 'cheeni', 'shakar', 'shakkar', 'چینی', 'شکر', 'چيني'],
-  ['flour', 'aata', 'atta', 'ata', 'wheat', 'maida', 'آٹا', 'اٹا', 'میدہ'],
-  ['besan', 'gram flour', 'بیسن'],
+  ['flour', 'aata', 'atta', 'ata', 'wheat', 'آٹا', 'اٹا'],
+  ['maida', 'میدہ'],
+  ['besan', 'بیسن'],
   ['suji', 'sooji', 'semolina', 'سوجی'],
-  ['rice', 'chawal', 'basmati', 'sela', 'چاول', 'باسمتی', 'سیلا'],
-  ['oil', 'cooking oil', 'tail', 'tel', 'تیل', 'کوکنگ آئل', 'آئل'],
-  ['ghee', 'banaspati', 'dalda', 'گھی', 'بناسپتی', 'ڈالڈا'],
-  ['milk', 'doodh', 'dodh', 'dudh', 'olpers', 'milkpak', 'دودھ', 'ملک'],
-  ['tea', 'chai', 'patti', 'tapal', 'lipton', 'چائے', 'پتی'],
-  ['daal', 'dal', 'lentil', 'masoor', 'moong', 'chana', 'mash', 'دال', 'مسور', 'مونگ', 'چنا'],
+  ['rice', 'chawal', 'چاول'],
+  ['oil', 'tail', 'tel', 'تیل', 'آئل'],
+  ['ghee', 'banaspati', 'گھی', 'بناسپتی'],
+  ['milk', 'doodh', 'dodh', 'dudh', 'دودھ'],
+  ['tea', 'chai', 'patti', 'چائے', 'پتی'],
+  ['daal', 'dal', 'lentil', 'دال'],
   ['salt', 'namak', 'نمک'],
-  ['chili', 'chilli', 'mirch', 'lal mirch', 'مرچ', 'سرخ مرچ'],
+  ['chili', 'chilli', 'mirch', 'مرچ'],
   ['turmeric', 'haldi', 'ہلدی'],
-  ['spice', 'masala', 'garam masala', 'zeera', 'dhaniya', 'مصالحہ', 'زیرہ', 'دھنیا'],
-  ['soap', 'saban', 'sabun', 'lux', 'lifebuoy', 'dettol', 'صابن'],
-  ['detergent', 'surf', 'washing powder', 'ariel', 'bonus', 'brite', 'سرف'],
+  ['spice', 'masala', 'مصالحہ'],
+  ['zeera', 'cumin', 'زیرہ'],
+  ['dhaniya', 'coriander', 'دھنیا'],
+  ['soap', 'saban', 'sabun', 'صابن'],
+  ['detergent', 'surf', 'سرف'],
   ['egg', 'eggs', 'anda', 'andaay', 'anday', 'ande', 'انڈے', 'انڈا'],
-  ['bread', 'double roti', 'roti', 'bun', 'rusk', 'papay', 'روٹی', 'ڈبل روٹی', 'رس'],
+  ['bread', 'roti', 'روٹی'],
+  ['rusk', 'papay', 'رس'],
   ['biscuit', 'biscuits', 'باسکٹ', 'بسکٹ'],
-  ['butter', 'makhan', 'blue band', 'مکھن'],
+  ['butter', 'makhan', 'مکھن'],
   ['yogurt', 'dahi', 'دہی'],
-  ['water', 'pani', 'mineral water', 'پانی'],
-  ['drink', 'cold drink', 'bottle', 'pepsi', 'coke', 'sprite', '7up', 'dew', 'sting', 'juice', 'بوتل', 'جوس'],
-  ['chips', 'lays', 'kurkure', 'nimko', 'چپس', 'نمکو'],
+  ['water', 'pani', 'پانی'],
+  ['drink', 'bottle', 'بوتل'],
+  ['juice', 'جوس'],
+  ['chips', 'چپس'],
   ['matchbox', 'machis', 'ماچس'],
-  ['tissue', 'diaper', 'pampers', 'ٹشو', 'پیمپر'],
+  ['tissue', 'ٹشو'],
+  ['diaper', 'pampers', 'پیمپر'],
   ['shampoo', 'شیمپو'],
-  ['toothpaste', 'paste', 'brush', 'ٹوتھ پیسٹ', 'برش'],
-  ['cigarette', 'cig', 'gold leaf', 'capstan', 'سگریٹ'],
-  ['noodles', 'macaroni', 'pasta', 'seviyan', 'نوڈلز', 'سویاں'],
-  ['ketchup', 'jam', 'honey', 'shehad', 'کیچپ', 'شہد'],
+  ['toothpaste', 'ٹوتھ پیسٹ'],
+  ['cigarette', 'cig', 'سگریٹ'],
+  ['noodles', 'نوڈلز'],
+  ['seviyan', 'سویاں'],
+  ['ketchup', 'کیچپ'],
+  ['honey', 'shehad', 'شہد'],
   ['onion', 'pyaz', 'پیاز'],
   ['potato', 'aloo', 'آلو'],
   ['tomato', 'tamatar', 'ٹماٹر'],
   ['garlic', 'lehsan', 'لہسن'],
   ['ginger', 'adrak', 'ادرک'],
   ['vegetable', 'sabzi', 'سبزی'],
-  ['chicken', 'murghi', 'meat', 'gosht', 'گوشت', 'مرغی'],
+  ['chicken', 'murghi', 'مرغی'],
+  ['meat', 'gosht', 'گوشت'],
+  ['banana', 'kela', 'کیلا'],
 ];
+
+const PRODUCT_FILLER_TOKENS = new Set([
+  'rs', 'pk', 'pkr', 'pcs', 'pc', 'piece', 'pieces', 'kg', 'g', 'gm', 'gram', 'grams',
+  'ltr', 'liter', 'litre', 'liters', 'ml', 'pkt', 'packet', 'packets', 'pack', 'box',
+  'bag', 'the', 'and', 'of', 'in', 'ka', 'ki', 'ke', 'wala', 'wali', 'manual', 'item',
+]);
+
+const SYNONYM_LOOKUP = new Map<string, string>();
+PRODUCT_SYNONYM_GROUPS.forEach((group, idx) => {
+  const key = `@syn${idx}`;
+  for (const alias of group) {
+    SYNONYM_LOOKUP.set(alias.toLowerCase(), key);
+  }
+});
 
 const HONORIFIC_WORDS = new Set([
   'sahib', 'sb', 'sab', 'sahab', 'bhai', 'janab', 'ji', 'haji', 'chacha',
@@ -374,16 +399,93 @@ function matchCustomer(
   return { customer: null, reason: 'New Customer' };
 }
 
-function getSynonymTokens(text: string): Set<string> {
-  const clean = normalizeDigits(text || '').toLowerCase();
-  const tokens = new Set(clean.split(/[\s,./()-]+/).filter((t) => t.length >= 2));
-  for (const group of PRODUCT_SYNONYM_GROUPS) {
-    const hasHit = group.some((alias) => clean.includes(alias));
-    if (hasHit) {
-      for (const alias of group) tokens.add(alias);
+function extractProductConcepts(text: string): string[] {
+  const clean = normalizeDigits(text || '')
+    .toLowerCase()
+    .replace(/\bcooking oil\b/g, 'oil')
+    .replace(/\bکوکنگ آئل\b/g, 'oil')
+    .replace(/\bdouble roti\b/g, 'bread')
+    .replace(/\bڈبل روٹی\b/g, 'bread')
+    .replace(/\bgram flour\b/g, 'besan')
+    .replace(/\bwashing powder\b/g, 'detergent')
+    .replace(/\bcold drink\b/g, 'drink')
+    .replace(/\blal mirch\b/g, 'mirch')
+    .replace(/\bسرخ مرچ\b/g, 'mirch')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ');
+
+  const words = clean
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !PRODUCT_FILLER_TOKENS.has(t));
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const w of words) {
+    const canonical = SYNONYM_LOOKUP.get(w) || w;
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      out.push(canonical);
     }
   }
-  return tokens;
+  return out;
+}
+
+function conceptMatchesPool(concept: string, pool: string[]): boolean {
+  if (pool.includes(concept)) return true;
+  if (concept.startsWith('@syn') || /^\d+$/.test(concept) || concept.length < 4) return false;
+  return pool.some(
+    (p) => !p.startsWith('@syn') && !/^\d+$/.test(p) && p.length >= 4 && similarityScore(concept, p) >= 0.86
+  );
+}
+
+/**
+ * Evaluates whether candidate scanned names genuinely refer to `productName`.
+ * Rejects brand/variant substitutions like "Lipton Patti" -> "Danedar Patti 380".
+ */
+export function evaluateProductMatchCompatibility(
+  candidateNames: string[],
+  productName: string
+): { score: number; hasBrandConflict: boolean } {
+  const prodClean = normalizeDigits(productName || '').toLowerCase().trim();
+  const prodConcepts = extractProductConcepts(productName);
+  if (!prodClean || prodConcepts.length === 0) {
+    return { score: 0, hasBrandConflict: false };
+  }
+
+  let bestScore = 0;
+  let sawConflict = false;
+
+  for (const raw of candidateNames) {
+    const candClean = normalizeDigits(raw || '').toLowerCase().trim();
+    if (!candClean) continue;
+    if (candClean === prodClean) {
+      return { score: 1, hasBrandConflict: false };
+    }
+
+    const itemConcepts = extractProductConcepts(candClean);
+    if (itemConcepts.length === 0) continue;
+
+    let matched = 0;
+    let unmatchedItem = 0;
+    for (const ic of itemConcepts) {
+      if (conceptMatchesPool(ic, prodConcepts)) matched++;
+      else unmatchedItem++;
+    }
+
+    // If item specified any brand/variety/weight token NOT in the DB product (e.g. "lipton" vs "danedar"),
+    // NEVER link to a substitute product.
+    if (unmatchedItem > 0) {
+      if (matched > 0) sawConflict = true;
+      continue;
+    }
+
+    const dice = (2 * matched) / (itemConcepts.length + prodConcepts.length);
+    if (dice > bestScore) {
+      bestScore = dice;
+    }
+  }
+
+  return { score: bestScore, hasBrandConflict: bestScore === 0 && sawConflict };
 }
 
 function matchProduct(
@@ -395,70 +497,61 @@ function matchProduct(
   products: DbProduct[],
   productAliases: DbProductAlias[] = []
 ): DbProduct | null {
-  if (item.matchedProductId) {
-    const byId = products.find((p) => p.id === item.matchedProductId);
-    if (byId) return byId;
-  }
-
   const names = [item.itemName || '', item.itemNameEnglish || '']
-    .map((n) => n.trim().toLowerCase())
+    .map((n) => n.trim())
     .filter(Boolean);
 
   if (names.length === 0) return null;
 
-  // Exact or substring match
+  // Exact full-name match first
   for (const n of names) {
-    const exact = products.find((p) => p.name.trim().toLowerCase() === n);
+    const lower = n.toLowerCase();
+    const exact = products.find((p) => p.name.trim().toLowerCase() === lower);
     if (exact) return exact;
   }
 
-  // Learned shop item shorthand alias lookup
-  for (const n of names) {
-    const norm = normalizeDigits(n).toLowerCase().trim();
-    const aliasHit = productAliases.find(
-      (a) => a.normalizedAlias === norm || a.aliasName.trim().toLowerCase() === n
-    );
-    if (aliasHit) {
-      const matched = products.find((p) => p.id === aliasHit.productId);
-      if (matched) return matched;
+  // Validate Gemini's suggested product ID — discard if it substituted a different brand/variety (e.g. Lipton -> Danedar)
+  if (item.matchedProductId) {
+    const byId = products.find((p) => p.id === item.matchedProductId);
+    if (byId) {
+      const check = evaluateProductMatchCompatibility(names, byId.name);
+      if (check.score >= 0.65 && !check.hasBrandConflict) {
+        return byId;
+      }
     }
   }
 
-  // Bilingual token & synonym match
-  const itemTokens = getSynonymTokens(names.join(' '));
+  // Learned shop item shorthand alias lookup (ignore any legacy poisoned cross-brand aliases)
+  for (const n of names) {
+    const lower = n.toLowerCase();
+    const norm = normalizeDigits(lower).trim();
+    const aliasHit = productAliases.find(
+      (a) => a.normalizedAlias === norm || a.aliasName.trim().toLowerCase() === lower
+    );
+    if (aliasHit) {
+      const matched = products.find((p) => p.id === aliasHit.productId);
+      if (matched) {
+        const check = evaluateProductMatchCompatibility(names, matched.name);
+        if (!check.hasBrandConflict) {
+          return matched;
+        }
+      }
+    }
+  }
+
+  // Strict canonical concept match (requires 100% of scanned item words matched & high Dice overlap)
   let bestProd: DbProduct | null = null;
   let bestScore = 0;
 
   for (const prod of products) {
-    const prodLower = prod.name.toLowerCase();
-    for (const n of names) {
-      if (n.length >= 3 && (prodLower.includes(n) || n.includes(prodLower))) {
-        const lenScore = Math.min(n.length, prodLower.length) / Math.max(n.length, prodLower.length);
-        const score = 0.75 + 0.25 * lenScore;
-        if (score > bestScore) {
-          bestScore = score;
-          bestProd = prod;
-        }
-      }
-    }
-
-    const prodTokens = getSynonymTokens(prod.name);
-    let overlap = 0;
-    for (const t of itemTokens) {
-      if (prodTokens.has(t)) overlap++;
-    }
-    if (overlap > 0) {
-      const unionSize = new Set([...itemTokens, ...prodTokens]).size;
-      const jaccard = overlap / Math.max(1, unionSize);
-      const score = 0.55 + 0.45 * jaccard;
-      if (score > bestScore) {
-        bestScore = score;
-        bestProd = prod;
-      }
+    const check = evaluateProductMatchCompatibility(names, prod.name);
+    if (check.score > bestScore) {
+      bestScore = check.score;
+      bestProd = prod;
     }
   }
 
-  return bestScore >= 0.65 ? bestProd : null;
+  return bestScore >= 0.72 ? bestProd : null;
 }
 
 function normalizeQuantityAndUnit(
@@ -693,7 +786,8 @@ CRITICAL EXTRACTION RULES — DO NOT MISS ANY ENTRY OR SCENARIO:
    - LAST PRICE: Always extract the FINAL / LAST price written for the item! If a price was scribbled/crossed out and rewritten (e.g. "200" crossed out -> "250"), use 250. If "Rate x Qty = Total" is shown (e.g. "2kg @ 160 = 320"), totalPrice MUST be 320 (the final line total, NOT 160). Never confuse quantity or date with price!
    - MISSING PRICE (CRITICAL!): If NO price is written next to an item (blank space, dash "-", question mark "?", "baad mein", or just the item name), DO NOT GUESS OR INVENT A PRICE! Set totalPrice=0 and isPriceMissing=true! Every missing-price item MUST still be included so the UI highlights it!
    - GROUP / BUNDLE TOTAL: If multiple items are listed together with ONE combined total at the end (and no individual prices per item), set bundleTotalPrice to that total, set each item's isBundledInGroup=true, isPriceMissing=false, totalPrice=0. If SOME items have prices and ONE item has blank price with no combined total covering it, mark only that blank item isPriceMissing=true.
-   - Keep itemName clear and readable (if written in Urdu, include clear name e.g. "آٹا (Aata)" or clean Roman/Urdu; put English equivalent in itemNameEnglish e.g. "Flour" for product matching).
+   - Keep itemName clear and accurate as written in the book (if written in Urdu, include clear name e.g. "آٹا (Aata)" or clean Roman/Urdu; put English equivalent in itemNameEnglish e.g. "Flour" for product matching).
+   - STRICT PRODUCT MATCHING (CRITICAL!): ONLY set matchedProductId when the item in EXISTING PRODUCTS is the EXACT SAME product AND brand/variant (for example "Chini" -> "Sugar", "Atta 10kg" -> "Flour 10kg"). If the written item or brand is NOT in EXISTING PRODUCTS (for instance customer bought "Lipton Patti" or "Pepsi" and catalog only has "Danedar Patti 380" or "Sprite"), you MUST set matchedProductId: null! NEVER substitute a different brand, flavor, or variant — keep itemName exact!
 
 5. PAYMENT / JAMA vs UDHAR vs SUMMARY / TOTAL vs CROSSED-OUT:
    - PAYMENT (entryType="PAYMENT"): Lines indicating money received/paid back ("Jama / جمع / Wasool / وصول / Paid / Received / Cash diya / نقد جمع"). Put amount in paymentAmount and empty items=[].

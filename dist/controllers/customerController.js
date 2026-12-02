@@ -283,7 +283,7 @@ exports.paySpecificTransaction = (0, catchAsync_1.catchAsync)(async (req, res) =
             data: { currentBalance: { decrement: transaction.totalAmount } }
         });
         // 3. Log payment
-        const itemSummary = transaction.items.map((i) => i.product?.name || i.itemName || 'Item').join(', ');
+        const itemSummary = transaction.items.map((i) => i.itemName || i.product?.name || 'Item').join(', ');
         await tx.paymentLog.create({
             data: {
                 customerId: transaction.customerId,

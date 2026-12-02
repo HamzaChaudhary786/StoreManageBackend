@@ -107,5 +107,13 @@ export interface AnalyzeResult {
     };
 }
 export declare function normalizeDigits(input: string): string;
+/**
+ * Evaluates whether candidate scanned names genuinely refer to `productName`.
+ * Rejects brand/variant substitutions like "Lipton Patti" -> "Danedar Patti 380".
+ */
+export declare function evaluateProductMatchCompatibility(candidateNames: string[], productName: string): {
+    score: number;
+    hasBrandConflict: boolean;
+};
 export declare function analyzeUdharImages(images: ScannedImageInput[], options?: AnalyzeOptions): Promise<AnalyzeResult>;
 //# sourceMappingURL=udharScannerService.d.ts.map
