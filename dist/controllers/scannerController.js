@@ -104,6 +104,12 @@ exports.analyzeUdharBook = (0, catchAsync_1.catchAsync)(async (req, res) => {
     if (typeof req.body?.targetCustomerId === 'string' && req.body.targetCustomerId.trim()) {
         analyzeOpts.targetCustomerId = req.body.targetCustomerId.trim();
     }
+    if (typeof req.body?.customCustomerName === 'string' && req.body.customCustomerName.trim()) {
+        analyzeOpts.customCustomerName = req.body.customCustomerName.trim();
+    }
+    if (typeof req.body?.customCustomerPhone === 'string' && req.body.customCustomerPhone.trim()) {
+        analyzeOpts.customCustomerPhone = req.body.customCustomerPhone.trim();
+    }
     if (typeof req.body?.defaultDate === 'string' && req.body.defaultDate.trim()) {
         analyzeOpts.defaultDate = req.body.defaultDate.trim();
     }
@@ -197,8 +203,10 @@ exports.commitScannedEntries = (0, catchAsync_1.catchAsync)(async (req, res) => 
                 if (existing)
                     return existing.id;
             }
-            const rawName = String(entry.customerName || entry.customerNameRoman || 'Unknown Customer').trim();
-            const nameKey = rawName.toLowerCase();
+            const rawName = String(entry.customerName || entry.customerNameRoman || 'Unknown Customer')
+                .replace(/\s+/g, ' ')
+                .trim();
+            const nameKey = (0, khataDedupe_1.normalizeTextForDedupe)(rawName) || rawName.toLowerCase();
             if (batchCustomerMap.has(nameKey)) {
                 return batchCustomerMap.get(nameKey);
             }

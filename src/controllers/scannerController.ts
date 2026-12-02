@@ -124,6 +124,8 @@ export const analyzeUdharBook = catchAsync(async (req: Request, res: Response) =
 
   const analyzeOpts: {
     targetCustomerId?: string;
+    customCustomerName?: string;
+    customCustomerPhone?: string;
     defaultDate?: string;
     languageHint?: 'auto' | 'urdu' | 'roman' | 'english';
     apiKey?: string;
@@ -131,6 +133,12 @@ export const analyzeUdharBook = catchAsync(async (req: Request, res: Response) =
 
   if (typeof req.body?.targetCustomerId === 'string' && req.body.targetCustomerId.trim()) {
     analyzeOpts.targetCustomerId = req.body.targetCustomerId.trim();
+  }
+  if (typeof req.body?.customCustomerName === 'string' && req.body.customCustomerName.trim()) {
+    analyzeOpts.customCustomerName = req.body.customCustomerName.trim();
+  }
+  if (typeof req.body?.customCustomerPhone === 'string' && req.body.customCustomerPhone.trim()) {
+    analyzeOpts.customCustomerPhone = req.body.customCustomerPhone.trim();
   }
   if (typeof req.body?.defaultDate === 'string' && req.body.defaultDate.trim()) {
     analyzeOpts.defaultDate = req.body.defaultDate.trim();
@@ -237,8 +245,10 @@ export const commitScannedEntries = catchAsync(async (req: Request, res: Respons
           if (existing) return existing.id;
         }
 
-        const rawName = String(entry.customerName || entry.customerNameRoman || 'Unknown Customer').trim();
-        const nameKey = rawName.toLowerCase();
+        const rawName = String(entry.customerName || entry.customerNameRoman || 'Unknown Customer')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const nameKey = normalizeTextForDedupe(rawName) || rawName.toLowerCase();
 
         if (batchCustomerMap.has(nameKey)) {
           return batchCustomerMap.get(nameKey)!;

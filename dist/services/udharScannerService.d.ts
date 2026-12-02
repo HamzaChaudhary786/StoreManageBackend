@@ -4,6 +4,8 @@ export interface ScannedImageInput {
 }
 export interface AnalyzeOptions {
     targetCustomerId?: string;
+    customCustomerName?: string;
+    customCustomerPhone?: string;
     defaultDate?: string;
     languageHint?: 'auto' | 'urdu' | 'roman' | 'english';
     apiKey?: string;

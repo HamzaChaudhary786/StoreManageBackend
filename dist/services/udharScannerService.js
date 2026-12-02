@@ -134,14 +134,7 @@ function similarityScore(a, b) {
 }
 function matchCustomer(entry, customers, targetCustomer, aliases = []) {
     if (targetCustomer) {
-        // When user locked onto a specific customer, check if the line explicitly names a completely different known customer
-        if (entry.matchedCustomerId && entry.matchedCustomerId !== targetCustomer.id) {
-            const explicitOther = customers.find((c) => c.id === entry.matchedCustomerId);
-            if (explicitOther) {
-                return { customer: explicitOther, reason: 'AI Explicit Match' };
-            }
-        }
-        return { customer: targetCustomer, reason: 'Selected Customer' };
+        return { customer: targetCustomer, reason: 'Locked Customer' };
     }
     // 1. Direct ID match from Gemini
     if (entry.matchedCustomerId) {
@@ -456,8 +449,10 @@ The handwriting may be in **Urdu (Nastaliq/Naskh)**, **Roman English / Roman Urd
 Language focus hint from user: ${params.languageHint}.
 Today's reference date: ${params.todayIso}. User's fallback default date (use ONLY if no date is written on the page or above): ${params.defaultDateIso}.
 ${params.targetCustomer
-        ? `IMPORTANT TARGET CUSTOMER CONTEXT: The user opened this scanner from inside customer "${params.targetCustomer.name}" (id: ${params.targetCustomer.id}, phone: ${params.targetCustomer.phone}). Unless a specific row clearly writes a DIFFERENT customer account name, assign entries to "${params.targetCustomer.name}" (matchedCustomerId: "${params.targetCustomer.id}").`
-        : 'No single target customer pre-locked: detect the customer account name from the page header and/or each individual row.'}
+        ? `IMPORTANT TARGET CUSTOMER LOCK: The user explicitly locked ALL uploaded pages to existing customer "${params.targetCustomer.name}" (id: ${params.targetCustomer.id}, phone: ${params.targetCustomer.phone}). Assign EVERY extracted row to customerName="${params.targetCustomer.name}" and matchedCustomerId="${params.targetCustomer.id}" — never create or guess separate customer names across pages (names like "Beta Ali" or "Driver" belong in takenBy, NOT customerName).`
+        : params.customCustomerName
+            ? `IMPORTANT SINGLE NEW KHATA HOLDER: The user explicitly locked ALL uploaded pages to a single customer named "${params.customCustomerName}". Assign EVERY extracted row across ALL pages to customerName="${params.customCustomerName}" (even if subsequent pages do not repeat the name at the top). Put family/messenger names into takenBy.`
+            : 'No single target customer pre-locked: detect the customer account name from the page header and/or each individual row. If page 1 shows a header customer name and later pages continue the same ledger without a new header, carry the customer name forward.'}
 
 CRITICAL EXTRACTION RULES — DO NOT MISS ANY ENTRY OR SCENARIO:
 1. READ EVERYTHING CAREFULLY:
@@ -549,9 +544,18 @@ async function analyzeUdharImages(images, options = {}) {
             take: 100,
         }).catch(() => []),
     ]);
+    const customCustomerName = (options.customCustomerName || '').trim();
+    const customCustomerPhone = (options.customCustomerPhone || '').trim();
+    const matchedCustomCustomer = !options.targetCustomerId && customCustomerName
+        ? customers.find((c) => c.name.trim().toLowerCase() === customCustomerName.toLowerCase()) ||
+            (customCustomerPhone.length >= 7
+                ? customers.find((c) => normalizePhone(c.phone) === normalizePhone(customCustomerPhone))
+                : undefined) ||
+            null
+        : null;
     const targetCustomer = options.targetCustomerId
         ? customers.find((c) => c.id === options.targetCustomerId) || null
-        : null;
+        : matchedCustomCustomer;
     // Compute SHA-256 hashes & deduplicate identical photos inside the same batch
     const imageHashes = images.map((img) => (0, khataDedupe_1.computeImageHash)(img.base64));
     const seenHashesInBatch = new Map();
@@ -659,6 +663,7 @@ async function analyzeUdharImages(images, options = {}) {
         imageCount: imagesToScanIndices.length,
         languageHint: options.languageHint || 'auto',
         targetCustomer,
+        ...(customCustomerName ? { customCustomerName } : {}),
         customers,
         products,
         customerAliases,
@@ -864,7 +869,26 @@ async function analyzeUdharImages(images, options = {}) {
     const seenBatchFingerprints = new Set();
     const entries = rawEntries.map((entry, idx) => {
         const { iso: resolvedDate, inferred: dateWasInferred } = parseIsoDateOrFallback(entry.date, defaultDateParsed.iso);
-        const custMatch = matchCustomer(entry, customers, targetCustomer, customerAliases);
+        const rawExtractedCustName = String(entry.customerName || '').trim();
+        const isUnknownExtracted = !rawExtractedCustName || ['unknown customer', 'unknown', 'n/a', 'na', 'none'].includes(rawExtractedCustName.toLowerCase());
+        const normalizedEntryForMatch = !targetCustomer && !customCustomerName && isUnknownExtracted && pageHeaderCustomer
+            ? {
+                ...entry,
+                customerName: pageHeaderCustomer.customerName,
+                customerNameRoman: pageHeaderCustomer.customerNameRoman,
+                matchedCustomerId: entry.matchedCustomerId || pageHeaderCustomer.matchedCustomerId,
+                customerPhone: entry.customerPhone || pageHeaderCustomer.phone,
+            }
+            : !targetCustomer && customCustomerName
+                ? {
+                    ...entry,
+                    customerName: customCustomerName,
+                    customerNameRoman: customCustomerName,
+                    customerPhone: customCustomerPhone || entry.customerPhone || '',
+                    matchedCustomerId: null,
+                }
+                : entry;
+        const custMatch = matchCustomer(normalizedEntryForMatch, customers, targetCustomer, customerAliases);
         const isStruck = Boolean(entry.isStruckThrough);
         const entryType = entry.entryType === 'PAYMENT' ? 'PAYMENT' : 'UDHAR';
         const rawItems = Array.isArray(entry.items) ? entry.items : [];
@@ -1013,12 +1037,22 @@ async function analyzeUdharImages(images, options = {}) {
             date: resolvedDate,
             rawDateText: (entry.rawDateText || '').trim(),
             dateInferred: Boolean(entry.dateInferred) || dateWasInferred,
-            customerName: (entry.customerName || targetCustomer?.name || 'Unknown Customer').trim(),
-            customerNameRoman: (entry.customerNameRoman || entry.customerName || targetCustomer?.name || '').trim(),
-            customerPhone: (entry.customerPhone || custMatch.customer?.phone || '').trim(),
+            customerName: (targetCustomer?.name ||
+                customCustomerName ||
+                normalizedEntryForMatch.customerName ||
+                'Unknown Customer').trim(),
+            customerNameRoman: (targetCustomer?.name ||
+                customCustomerName ||
+                normalizedEntryForMatch.customerNameRoman ||
+                normalizedEntryForMatch.customerName ||
+                '').trim(),
+            customerPhone: (custMatch.customer?.phone ||
+                customCustomerPhone ||
+                normalizedEntryForMatch.customerPhone ||
+                '').trim(),
             matchedCustomerId: custMatch.customer?.id || null,
             matchedCustomerName: custMatch.customer?.name || null,
-            customerMatchReason: custMatch.reason,
+            customerMatchReason: customCustomerName && !custMatch.customer ? 'Locked New Customer' : custMatch.reason,
             createNewCustomer: !custMatch.customer,
             takenBy: (entry.takenBy || '').trim(),
             paymentAmount: entryType === 'PAYMENT' ? Number(entry.paymentAmount) || 0 : 0,
